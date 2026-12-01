@@ -104,8 +104,9 @@ jobs:
       - name: ops verify
         run: ops verify
 
-  # The shell tests need only ops plus what the runner image ships (git, dpkg-deb); the
-  # move-major-tag test stubs `gh` itself.
+  # The shell tests need ops, cocogitto (the cog-bump test bumps throwaway repositories
+  # with the real cog, at mise.toml's pin) and what the runner image ships (git, dpkg-deb,
+  # cargo); the move-major-tag test stubs `gh` itself.
   qa:
     name: ops qa
     needs: changes
@@ -119,7 +120,7 @@ jobs:
       - name: Install pinned tools (mise.toml)
         uses: ./actions/setup-tools
         with:
-          tools: ops
+          tools: ops, cocogitto
 
       # Every check .ops.toml lists under [commands.qa]; see there for what each does.
       - name: ops qa

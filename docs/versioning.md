@@ -31,8 +31,8 @@ with:
 
 The reusable workflows check forge out at `forge-ref` to load their composite actions
 (see below), and that input **defaults to `v1`**. Pinning only the `uses:` ref leaves
-`mint-app-token`, `app-bot-identity`, `signed-commit`, `move-major-tag` and `setup-tools`
-floating on `v1` — and with `setup-tools`, the tool versions in forge's `mise.toml`
+`mint-app-token`, `app-bot-identity`, `signed-commit`, `move-major-tag`, `cog-bump` and
+`setup-tools` floating on `v1` — and with `setup-tools`, the tool versions in forge's `mise.toml`
 too. That is exactly what happened in `ops`: it pinned `@v0.2.0` for weeks
 while running v0.1.2's actions, including on the job that receives `GH_APP_PRIVATE_KEY`.
 Set both refs, or neither. `rust-ci` has no `forge-ref`: it loads nothing from forge, so
@@ -89,7 +89,7 @@ thing everywhere, and a new workflow takes them with these names and defaults:
 
 | Input | Default | Meaning |
 |---|---|---|
-| `owner` | `rsvalerio` | Owner of the repository the App token is scoped to: the bumped repo, the apt repo or the tap. |
+| `owner` | `rsvalerio`; `""` in `bump` | Owner of the repository the App token is scoped to: the bumped repo, the apt repo or the tap. `bump`'s empty default means `github.repository_owner`, the caller's own, since the repo it bumps is the caller; the apt repo and the tap are `rsvalerio`'s whoever calls, so those defaults stay. |
 | `app-client-id` | `""` | The App's client id. Empty falls back to the caller's `vars.GH_APP_CLIENT_ID`. |
 | `forge-ref` | `v1` | Ref to check forge out at for its composite actions (see above). |
 | `dry-run` | `false` | Do everything short of the write that publishes. `bump` has none. `publish-crates` defaults to `true` behind a second interlock, because its write cannot be undone. |

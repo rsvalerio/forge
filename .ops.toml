@@ -78,6 +78,14 @@ program = "actions/setup-tools/setup-tools.test.sh"
 help = "setup-tools' pin resolution: forge's pins, the repository's, and the fall back"
 category = "Code Quality"
 
+# bump's cog step tells "nothing to release" from a failure (a pre_bump_hook that exits 1)
+# before it bumps; both cases run here against throwaway repositories with the real
+# cocogitto at mise.toml's pin, since bump.yml itself cannot run without an App token.
+[commands.test-cog-bump]
+program = "actions/cog-bump/cog-bump.test.sh"
+help = "bump's cog step: nothing to release, a failing pre_bump_hook, a release"
+category = "Code Quality"
+
 [commands.verify]
 commands = [
   "actionlint",
@@ -96,6 +104,7 @@ commands = [
   "test-pool-update",
   "test-move-major-tag",
   "test-setup-tools",
+  "test-cog-bump",
 ]
 fail_fast = false
 help = "forge's full gate: every local shell test (test-self's `ops qa` check runs this)"

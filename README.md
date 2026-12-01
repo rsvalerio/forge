@@ -35,6 +35,7 @@ actions/                      # composite actions — step-level, run inside the
   deb-from-dist/              #   repackage cargo-dist linux-gnu tarballs into per-arch .debs
   deb-service-smoke/          #   install, start, reload, upgrade and purge a service .deb
   move-major-tag/             #   repoint the moving major tag (v1), never across a major
+  cog-bump/                   #   bump.yml's `cog bump --auto`: nothing to release vs a failure
   setup-ops/                  #   install a pinned, sha256-verified ops release
   setup-tools/                #   install tools at mise.toml's pins: the one install method
 .github/workflows/            # reusable workflows — job-level, own runner

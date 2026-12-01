@@ -54,10 +54,16 @@ on:
         required: false
         default: ""
       owner:
-        description: Repository owner, used for App token scoping.
+        description: >-
+          Owner of the repository being bumped, used for App token scoping. Empty (the
+          default) means the caller's own owner, `github.repository_owner`, which is the
+          right one for every caller: the token is scoped to the repository this run bumps.
+          It used to default to `rsvalerio`, so a repository under another owner had to
+          pass its own or have the token minted for `rsvalerio/<repo>`, which failed with a
+          404 that read like a credentials problem.
         type: string
         required: false
-        default: rsvalerio
+        default: ""
       app-client-id:
         description: >-
           GitHub App client id. Defaults to the caller's `vars.GH_APP_CLIENT_ID`; pass
@@ -202,7 +208,7 @@ jobs:
         with:
           client-id: ${{ inputs.app-client-id || vars.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
-          owner: ${{ inputs.owner }}
+          owner: ${{ inputs.owner || github.repository_owner }}
           # Least privilege: this job only ever writes to the repository being bumped.
           repositories: ${{ github.event.repository.name }}
 
@@ -254,49 +260,20 @@ jobs:
             exit 1
           fi
 
+      # Whether there is anything to release is decided before bumping (a dry run), and the
+      # real bump must then succeed: a failing pre_bump_hook fails here, and the notify job
+      # reports it, instead of reading as "nothing to release" (TASK-0058). The action also
+      # empties RUSTC_WRAPPER for the hooks, so a consumer's `build.rustc-wrapper` (sccache,
+      # which this runner lacks) cannot break `cargo set-version` (TASK-0059), and ends every
+      # Markdown file the bump touched, the first bump's new CHANGELOG.md included, with
+      # exactly one newline, so it passes end-of-file-fixer (TASK-0060). See
+      # actions/cog-bump, whose test runs the cases in `ops qa`.
       - name: Run cog bump --auto
         id: cog
-        working-directory: ${{ inputs.working-directory }}
-        env:
-          SKIP_CI: ${{ inputs.skip-ci }}
-        run: |
-          set -euo pipefail
-          before="$(git rev-parse HEAD)"
-
-          args=(--auto)
-          [ "$SKIP_CI" = "true" ] && args+=(--skip-ci)
-
-          # cog exits non-zero when there is nothing to release; that is a no-op, not a
-          # failure, so distinguish it by whether HEAD actually moved.
-          set +e
-          cog -vvv bump "${args[@]}"
-          status=$?
-          set -e
-
-          after="$(git rev-parse HEAD)"
-          if [ "$before" = "$after" ]; then
-            echo "no version bump produced (cog exit $status); nothing to release"
-            echo "bumped=false" >>"$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "$status" -ne 0 ]; then
-            echo "::error::bump: cog bump moved HEAD but exited $status." >&2
-            exit "$status"
-          fi
-
-          tag="$(git tag --points-at HEAD | head -n1)"
-          if [ -z "$tag" ]; then
-            echo "::error::bump: cog created a commit but no tag points at it." >&2
-            exit 1
-          fi
-
-          {
-            echo "bumped=true"
-            echo "tag=$tag"
-            echo "version=${tag#v}"
-            echo "base=$before"
-          } >>"$GITHUB_OUTPUT"
-          echo "bumped to $tag"
+        uses: ./.forge/actions/cog-bump
+        with:
+          skip-ci: ${{ inputs.skip-ci }}
+          working-directory: ${{ inputs.working-directory }}
 
       # Replay the local bump commit through GraphQL so GitHub builds — and signs — the
       # commit object. Author comes from the App token; committer is GitHub itself. The
@@ -482,7 +459,7 @@ jobs:
         with:
           client-id: ${{ inputs.app-client-id || vars.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
-          owner: ${{ inputs.owner }}
+          owner: ${{ inputs.owner || github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
 
       - name: Open or update the failure issue
@@ -528,6 +505,9 @@ jobs:
             printf -- '- **`Push the bump as a signed commit`, with `Repository rule violations'
             printf    ' found`** — the App is not in the bypass list of a ruleset on `%s`.' "$BRANCH"
             printf    ' See [consuming.md](%s).\n' "$DOCS"
+            printf -- '- **`Run cog bump --auto`** — a cog `pre_bump_hooks` command (such as'
+            printf    ' `cargo set-version`) failed, so nothing was bumped; its output is in'
+            printf    ' the step log.\n'
             printf -- '- **`Verify cog.toml is compatible with signed mode`** — `cog.toml`'
             printf    ' still has `git push` post_bump_hooks; remove them, or pass'
             printf    ' `signed: false`.\n'

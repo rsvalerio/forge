@@ -141,6 +141,12 @@ jobs:
 Note the explicit `secrets:` block rather than `secrets: inherit` — inherit passes
 everything the caller holds, and this workflow needs exactly one secret (PLAN.md §9.3).
 
+No `owner` either, whoever owns the repository: the App token is scoped to the caller's
+own owner (`github.repository_owner`) unless `owner` says otherwise. It used to default
+to `rsvalerio`, so a repository under another owner (`valycorp/...`) had to pass
+`owner: ${{ github.repository_owner }}` or get a 404 from the token mint that read like a
+credentials problem. That line can go; for repositories `rsvalerio` owns nothing changes.
+
 ### Prerequisites
 
 Three things must be true before the first bump can push, and only the first two are
@@ -260,6 +266,12 @@ that same issue rather than opening another, and the next successful bump closes
 It finds that issue again by a hidden marker it writes into the body, keyed on the branch,
 not by the label alone. So bumping two branches gives each its own issue, and an issue you
 label by hand is never closed or commented on by the workflow.
+
+"Nothing to release" is decided before bumping, by `cog bump --auto --dry-run`, and is
+the only quiet outcome: when there is something to release, the bump itself must then
+succeed. So a `pre_bump_hooks` command that fails (`cargo set-version`, say) fails the
+job and lands in this issue. It used to leave HEAD in place, read as "nothing to
+release", and finish green.
 
 This needs the App to hold **Issues: Write**. Without that grant the notify job fails with
 an explanation; the bump itself is never failed over a notification, so the close-on-
@@ -404,9 +416,28 @@ A self-hosted runner still has to provide what that install uses:
 `rust-toolchain: ""` skips the toolchain install, for a runner that already puts `cargo`
 on the job's `PATH`, or a consumer whose `install-tools` and cog hooks need no Rust.
 
+### A rustc wrapper in your cargo config (`sccache`)
+
+The cog step runs with `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER` set to the empty
+string, which overrides `build.rustc-wrapper` (and `rustc-workspace-wrapper`) in your
+`.cargo/config.toml` and turns the wrapper off. The bump builds nothing, but
+`cargo set-version` runs `cargo metadata`, which probes rustc through the wrapper, and the
+bump runner has no sccache: before this the hook failed with
+``could not execute process `sccache .../rustc -vV` ``. Drop any workaround of your own,
+such as `env RUSTC_WRAPPER= cargo set-version {{version}}` in `cog.toml`; the plain
+`cargo set-version {{version}}` works.
+
+[publish-crates](#publish-crates) does the same for `cargo publish`. rust-ci runs your
+own `mise.toml` environment, so a wrapper it sets up there is yours to provide.
+[publish-deb](#publish-deb)'s `build-command` is yours too and runs as written: if it
+calls cargo under a config that names a wrapper, empty `RUSTC_WRAPPER` in the command.
+
 ### What changes for the consumer
 
 - Bump commits become **Verified** — authored by `my-cloud-ci[bot]`, signed by GitHub.
+- Every Markdown file the bump commit touches ends with exactly one newline. cog creates
+  the first `CHANGELOG.md` with none, which failed `end-of-file-fixer` on every pull
+  request after a repository's first release.
 - Bump commits carry `[skip ci]`, so they no longer re-trigger the full CI + Bump cycle
   (TASK-1659). The `skip_ci` value in `cog.toml` was always defined but never applied,
   because it only takes effect when `cog bump` is passed `--skip-ci`.
@@ -493,7 +524,8 @@ the apt pool. `publish-deb` and `publish-deb-dist` both end with it.
 - **`dry-run: true`** still mints the token and checks out the apt repository, stages the
   files and prints `git diff --cached --stat`, then stops before committing.
 - `apt-repository` (default `rsvalerio/apt`) and `pool-path` (default `pool`) are the
-  target override from design rule 1; `owner` sets the App token's owner.
+  target override from design rule 1; `owner` sets the App token's owner, which is the apt
+  repository's (`rsvalerio`), not the caller's.
 - The token is minted with `mint-app-token`, scoped to the apt repository alone, and the
   commit is authored by the App bot via `app-bot-identity`.
 - Outputs: `changed` (the pool differed from what was staged) and `pushed` (a commit was
@@ -793,6 +825,10 @@ Before any repo can publish at all:
    crate — mostly `[workspace.package]` inheritance wiring.
 4. Check the crate names are actually available. `ops`, `event0` and `oxydraw` are short
    and plausibly taken.
+
+`cargo publish` runs with `RUSTC_WRAPPER` empty, so a `build.rustc-wrapper` (sccache) in
+your `.cargo/config.toml` does not fail it on a runner that has no sccache; see
+[bump](#a-rustc-wrapper-in-your-cargo-config-sccache).
 
 `cargo publish --workspace` handles inter-crate ordering itself. `cargo-release` and
 `release-plz` are deliberately not used: cocogitto already owns the version number, and two

@@ -87,7 +87,11 @@ on:
         required: false
         default: false
       owner:
-        description: Owner of the apt repository, used for App token scoping.
+        description: >-
+          Owner of the apt repository (`apt-repository`), used for App token scoping. Not
+          the caller's owner, so unlike bump's `owner` it does not fall back to
+          `github.repository_owner`: a caller under another owner still publishes into
+          `rsvalerio/apt`. Change it together with `apt-repository`.
         type: string
         required: false
         default: rsvalerio
