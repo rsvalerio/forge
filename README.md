@@ -34,6 +34,7 @@ actions/                      # composite actions — step-level, run inside the
   apt-pool-push/              #   commit .debs to the apt pool in one commit, with retention
   deb-from-dist/              #   repackage cargo-dist linux-gnu tarballs into per-arch .debs
   move-major-tag/             #   repoint the moving major tag (v1), never across a major
+  cog-bump/                   #   bump.yml's `cog bump --auto`: nothing to release vs a failure
   setup-ops/                  #   install a pinned, sha256-verified ops release
   setup-tools/                #   install tools at mise.toml's pins: the one install method
 .github/workflows/            # reusable workflows — job-level, own runner

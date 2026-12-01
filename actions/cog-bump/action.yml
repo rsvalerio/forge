@@ -1,0 +1,46 @@
+name: cog bump
+description: >-
+  Run `cog bump --auto` in a repository that has cog.toml, and tell its outcomes apart:
+  nothing to release (bumped=false, green), a release (bumped=true with tag, version and
+  base), or a failure, such as a pre_bump_hook that exits non-zero, which fails the step.
+
+# bump.yml's "Run cog bump --auto" step. The logic lives in cog-bump.sh so that
+# cog-bump.test.sh (`ops qa`) can run it against throwaway repositories with the real
+# cocogitto; bump.yml itself needs an App token and a branch to push to, so test-self
+# cannot run it end to end.
+
+inputs:
+  skip-ci:
+    description: Pass `--skip-ci` to `cog bump`, so the bump commit does not re-trigger CI.
+    required: false
+    default: "true"
+  working-directory:
+    description: Directory holding cog.toml, where `cog` runs.
+    required: false
+    default: "."
+
+outputs:
+  bumped:
+    description: >-
+      `true` when a version was bumped, `false` when there was nothing to release.
+    value: ${{ steps.cog.outputs.bumped }}
+  tag:
+    description: The tag cog created, e.g. `v0.2.0`. Empty if nothing was released.
+    value: ${{ steps.cog.outputs.tag }}
+  version:
+    description: The tag without its `v`, e.g. `0.2.0`. Empty if nothing was released.
+    value: ${{ steps.cog.outputs.version }}
+  base:
+    description: The commit the bump commit sits on. Empty if nothing was released.
+    value: ${{ steps.cog.outputs.base }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run cog bump --auto
+      id: cog
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        SKIP_CI: ${{ inputs.skip-ci }}
+      run: '"${GITHUB_ACTION_PATH}/cog-bump.sh"'

@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Exercises cog-bump.sh against throwaway repositories with the real cocogitto: nothing to
+# release ends green with bumped=false, a failing pre_bump_hook fails (it used to read as
+# "nothing to release", forge TASK-0058), and a release writes its outputs. Needs cog
+# (test-self's `ops qa` job installs it at mise.toml's pin) and no network or token.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+script="${here}/cog-bump.sh"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+command -v cog >/dev/null || fail "cog is not on PATH (mise install, or setup-tools: cocogitto)"
+
+# new_repo NAME COG_TOML: a repository whose only commit is tagged v0.1.0. Identity and
+# signing are set per repository, so a developer's global config cannot leak in.
+new_repo() {
+  repo="$work/$1"
+  mkdir -p "$repo"
+  git -C "$repo" init -q -b main
+  git -C "$repo" config user.name "forge test"
+  git -C "$repo" config user.email "test@example.invalid"
+  git -C "$repo" config commit.gpgsign false
+  git -C "$repo" config tag.gpgsign false
+  printf '%s\n' "$2" >"$repo/cog.toml"
+  git -C "$repo" add -A
+  git -C "$repo" commit -q -m "chore: initial commit"
+  git -C "$repo" tag v0.1.0
+}
+
+# commit MESSAGE: an empty-free commit in $repo.
+commit() {
+  echo "$1" >>"$repo/history.txt"
+  git -C "$repo" add history.txt
+  git -C "$repo" commit -q -m "$1"
+}
+
+# run_bump: runs the script in $repo; sets $status, $output ($GITHUB_OUTPUT) and $log.
+run_bump() {
+  : >"$work/out"
+  status=0
+  (cd "$repo" && GITHUB_OUTPUT="$work/out" SKIP_CI=true "$script") \
+    >"$work/log" 2>&1 || status=$?
+  output="$(cat "$work/out")"
+  log="$(cat "$work/log")"
+}
+
+echo "nothing to release: green, bumped=false, HEAD untouched"
+new_repo nothing 'tag_prefix = "v"'
+commit "chore: not releasable"
+head="$(git -C "$repo" rev-parse HEAD)"
+run_bump
+[ "$status" = 0 ] || fail "nothing to release exited $status: $log"
+[ "$output" = "bumped=false" ] || fail "nothing to release wrote '$output'"
+[ "$(git -C "$repo" rev-parse HEAD)" = "$head" ] || fail "nothing to release moved HEAD"
+
+echo "a failing pre_bump_hook fails the step"
+new_repo hook-fails 'tag_prefix = "v"
+pre_bump_hooks = ["sh -c '"'"'echo hook ran; exit 1'"'"'"]'
+commit "feat: something to release"
+run_bump
+[ "$status" != 0 ] || fail "a failing hook was accepted: $log"
+grep -q 'hook ran' <<<"$log" || fail "the hook never ran: $log"
+grep -q '::error::bump: .cog bump. exited' <<<"$log" || fail "no error annotation: $log"
+! grep -q '^bumped=' <<<"$output" || fail "a failing hook still wrote '$output'"
+
+echo "a dry run that fails fails the step"
+new_repo bad-config 'tag_prefix = "v"'
+printf 'this is = = not toml\n' >"$repo/cog.toml"
+git -C "$repo" commit -q -am "feat: break cog.toml"
+run_bump
+[ "$status" != 0 ] || fail "an unreadable cog.toml was accepted: $log"
+[ -z "$output" ] || fail "a failed dry run still wrote '$output'"
+
+echo "a release: tag, version and base, with --skip-ci"
+new_repo release 'tag_prefix = "v"'
+commit "feat: something to release"
+base="$(git -C "$repo" rev-parse HEAD)"
+run_bump
+[ "$status" = 0 ] || fail "the release exited $status: $log"
+expected="bumped=true
+tag=v0.2.0
+version=0.2.0
+base=$base"
+[ "$output" = "$expected" ] || fail "the release wrote '$output'"
+[ "$(git -C "$repo" rev-parse HEAD^)" = "$base" ] || fail "the bump is not one commit on base"
+[ "$(git -C "$repo" rev-parse 'v0.2.0^{commit}')" = "$(git -C "$repo" rev-parse HEAD)" ] \
+  || fail "v0.2.0 does not point at the bump commit"
+git -C "$repo" log -1 --format=%B | grep -qF '[skip ci]' || fail "--skip-ci was not applied"
+
+echo "ok"

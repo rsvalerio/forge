@@ -261,6 +261,12 @@ It finds that issue again by a hidden marker it writes into the body, keyed on t
 not by the label alone. So bumping two branches gives each its own issue, and an issue you
 label by hand is never closed or commented on by the workflow.
 
+"Nothing to release" is decided before bumping, by `cog bump --auto --dry-run`, and is
+the only quiet outcome: when there is something to release, the bump itself must then
+succeed. So a `pre_bump_hooks` command that fails (`cargo set-version`, say) fails the
+job and lands in this issue. It used to leave HEAD in place, read as "nothing to
+release", and finish green.
+
 This needs the App to hold **Issues: Write**. Without that grant the notify job fails with
 an explanation; the bump itself is never failed over a notification, so the close-on-
 success step only warns.
