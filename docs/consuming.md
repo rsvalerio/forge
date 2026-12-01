@@ -576,8 +576,87 @@ Rust toolchain. Most consumers reach it through
   (`include-docs: false` skips them). `description`, `maintainer`, `section` (default
   `utils`), `depends` and `homepage` fill the control file. The first line of
   `description` is the synopsis, and any further lines become the extended description.
+- **libc6.** `Depends` gets `libc6 (>= X)`, X being the newest `GLIBC_` symbol version
+  the binary uses, read with `readelf` for each architecture, so the package refuses to
+  install where the binary could not run. A binary with no `GLIBC_` symbols gets none, a
+  `depends` that already names `libc6` is kept as written, and `libc-depends: false`
+  turns it off.
 - **Outputs.** `debs` holds the built files' absolute paths, one per line, which is exactly
   what `apt-pool-push`'s `debs` takes. `version` is the package version.
+
+### Service packages
+
+A daemon needs more than its binary: a systemd unit, a system user, a state directory,
+settings under `/etc` that upgrades must not overwrite, and maintainer scripts that tie
+them together. Service mode builds all of that from a few inputs, in place of a
+hand-written `packaging/deb/build.sh`. With none of these inputs set, the package is the
+binary and docs alone, with no maintainer scripts, as before.
+
+| Input | What it does |
+| --- | --- |
+| `systemd-units` | Unit files, one path per line, installed into `/usr/lib/systemd/system` (0644). |
+| `conffiles` | Files under `/etc`, listed in `DEBIAN/conffiles` so local edits survive upgrades. |
+| `files` | Any other file outside `/etc`, such as an example config under `/usr/share/doc`. |
+| `system-user` | A static system user and same-named group, created by postinst. Adds `adduser` to `Depends`. |
+| `state-dir` | Created by postinst, owned by `system-user`, mode `state-dir-mode` (default `0750`); deleted on purge. |
+| `preinst-fragment`, `postinst-fragment`, `prerm-fragment`, `postrm-fragment` | Your own sh, run inside the generated script. |
+
+`conffiles` and `files` take one file per line:
+
+```
+<source> <destination> [<mode>] [<user>:<group>]
+```
+
+The mode defaults to `0644` and the owner to `root:root`. A destination ending in `/`
+keeps the source's file name. Blank lines and `#` comments are skipped, and paths cannot
+contain spaces. A file under `/etc` must go in `conffiles`, not `files`. Source paths
+are relative to `source-dir`, which defaults to the workspace (your checkout).
+
+The package is built with `dpkg-deb --root-owner-group`, so every file is shipped as
+root. For a non-root owner, such as a config that holds secrets and must be readable by the
+service but nobody else (`0640 root:<system-user>`), postinst runs `chown` and `chmod`
+on every configure. It does so on every configure because an upgrade that keeps a
+locally edited conffile also keeps that file's old ownership and mode.
+
+What the generated maintainer scripts do:
+
+- **postinst** (`configure`): creates `system-user` with
+  `adduser --system --group --no-create-home` if it is missing (its home is `state-dir`),
+  creates `state-dir`, and applies the ownership above. Then it runs the
+  `postinst-fragment`. On systemd hosts it runs `daemon-reload` and `enable` for every
+  unit, but does not `start` it, so a fresh install waits for the admin to review
+  `/etc`. On an upgrade it runs `try-restart`, which restarts only units that were
+  running. Template units (`name@.service`) are installed but not enabled.
+- **prerm**: runs the `prerm-fragment`. On `remove`, it then stops and disables the
+  units. An upgrade leaves them running for the new postinst to restart.
+- **postrm**: runs `daemon-reload` on `remove` and `purge`, then the
+  `postrm-fragment`. On `purge` it deletes `state-dir`. The user stays, as Debian
+  policy asks, so files it owned elsewhere do not pass to whoever gets its uid next.
+- **preinst**: generated only from a `preinst-fragment`.
+
+Fragments are inlined under `set -e`, with the maintainer script's arguments in `$@`.
+A fragment that calls `exit` skips the generated steps after it. Each generated script
+is checked with `sh -n` before the package is built.
+
+```yaml
+      - id: deb
+        uses: rsvalerio/forge/actions/deb-from-dist@v1
+        with:
+          artifacts-dir: ${{ runner.temp }}/dist-artifacts
+          version: ${{ steps.plan.outputs.version }}
+          app: valycheck
+          section: net
+          depends: ca-certificates
+          description: Self-hosted uptime monitor
+          maintainer: Rodrigo Valeri <rsvalerio@users.noreply.github.com>
+          systemd-units: packaging/deb/valycheck.service
+          conffiles: |
+            packaging/deb/valycheck.env  /etc/valycheck/ 0640
+            packaging/deb/valycheck.toml /etc/valycheck/ 0640 root:valycheck
+          files: examples/valycheck.toml /usr/share/doc/valycheck/valycheck.toml.example
+          system-user: valycheck
+          state-dir: /var/lib/valycheck
+```
 
 ---
 
@@ -688,7 +767,44 @@ does not ship a prerelease to apt users.
 
 `dry-run`, `apt-repository` and `pool-path` behave as in `apt-pool-push`. The control
 metadata inputs (`description`, `maintainer`, `section`, `depends`, `homepage`,
-`install-path`, `include-docs`) and `targets` are passed through to `deb-from-dist`.
+`install-path`, `include-docs`), `targets`, `libc-depends` and the
+[service-mode](#service-packages) inputs are passed through to `deb-from-dist`.
+
+**A service package.** If any service-mode input names a file (`systemd-units`,
+`conffiles`, `files` or a fragment), the job first checks out your repository at the
+commit being released, and the paths are relative to it. This replaces a hand-written
+`publish-deb.yml` plus `packaging/deb/build.sh`. For valycheck, the wrapper's job
+becomes the following, and `packaging/deb` keeps only the unit and the two `/etc`
+files. `build.sh`, `control.in`, `conffiles`, `postinst`, `prerm` and `postrm` are
+all generated now:
+
+```yaml
+jobs:
+  deb:
+    uses: rsvalerio/forge/.github/workflows/publish-deb-dist.yml@v1
+    with:
+      plan: ${{ inputs.plan }}
+      description: |
+        Self-hosted uptime monitor
+        valycheck checks HTTP(S), TCP, DNS, ... targets on a schedule.
+
+        This package installs it as the valycheck systemd service, run by the
+        valycheck system user, with its settings in /etc/valycheck.
+      maintainer: Rodrigo Valeri <rsvalerio@users.noreply.github.com>
+      homepage: https://github.com/valycorp/valycheck
+      section: net
+      depends: ca-certificates
+      runs-on: ubuntu-24.04
+      systemd-units: packaging/deb/valycheck.service
+      conffiles: |
+        packaging/deb/valycheck.env  /etc/valycheck/ 0640
+        packaging/deb/valycheck.toml /etc/valycheck/ 0640 root:valycheck
+      files: examples/valycheck.toml /usr/share/doc/valycheck/valycheck.toml.example
+      system-user: valycheck
+      state-dir: /var/lib/valycheck
+    secrets:
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+```
 
 ---
 
