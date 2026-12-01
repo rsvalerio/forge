@@ -141,6 +141,12 @@ jobs:
 Note the explicit `secrets:` block rather than `secrets: inherit` — inherit passes
 everything the caller holds, and this workflow needs exactly one secret (PLAN.md §9.3).
 
+No `owner` either, whoever owns the repository: the App token is scoped to the caller's
+own owner (`github.repository_owner`) unless `owner` says otherwise. It used to default
+to `rsvalerio`, so a repository under another owner (`valycorp/...`) had to pass
+`owner: ${{ github.repository_owner }}` or get a 404 from the token mint that read like a
+credentials problem. That line can go; for repositories `rsvalerio` owns nothing changes.
+
 ### Prerequisites
 
 Three things must be true before the first bump can push, and only the first two are
@@ -518,7 +524,8 @@ the apt pool. `publish-deb` and `publish-deb-dist` both end with it.
 - **`dry-run: true`** still mints the token and checks out the apt repository, stages the
   files and prints `git diff --cached --stat`, then stops before committing.
 - `apt-repository` (default `rsvalerio/apt`) and `pool-path` (default `pool`) are the
-  target override from design rule 1; `owner` sets the App token's owner.
+  target override from design rule 1; `owner` sets the App token's owner, which is the apt
+  repository's (`rsvalerio`), not the caller's.
 - The token is minted with `mint-app-token`, scoped to the apt repository alone, and the
   commit is authored by the App bot via `app-bot-identity`.
 - Outputs: `changed` (the pool differed from what was staged) and `pushed` (a commit was

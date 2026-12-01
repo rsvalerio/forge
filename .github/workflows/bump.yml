@@ -54,10 +54,16 @@ on:
         required: false
         default: ""
       owner:
-        description: Repository owner, used for App token scoping.
+        description: >-
+          Owner of the repository being bumped, used for App token scoping. Empty (the
+          default) means the caller's own owner, `github.repository_owner`, which is the
+          right one for every caller: the token is scoped to the repository this run bumps.
+          It used to default to `rsvalerio`, so a repository under another owner had to
+          pass its own or have the token minted for `rsvalerio/<repo>`, which failed with a
+          404 that read like a credentials problem.
         type: string
         required: false
-        default: rsvalerio
+        default: ""
       app-client-id:
         description: >-
           GitHub App client id. Defaults to the caller's `vars.GH_APP_CLIENT_ID`; pass
@@ -202,7 +208,7 @@ jobs:
         with:
           client-id: ${{ inputs.app-client-id || vars.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
-          owner: ${{ inputs.owner }}
+          owner: ${{ inputs.owner || github.repository_owner }}
           # Least privilege: this job only ever writes to the repository being bumped.
           repositories: ${{ github.event.repository.name }}
 
@@ -453,7 +459,7 @@ jobs:
         with:
           client-id: ${{ inputs.app-client-id || vars.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
-          owner: ${{ inputs.owner }}
+          owner: ${{ inputs.owner || github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
 
       - name: Open or update the failure issue
