@@ -1,0 +1,90 @@
+name: Private git dependencies
+description: >-
+  Let cargo (and git) fetch dependencies from private GitHub repositories for the rest of
+  the job: mint a GitHub App token scoped to exactly those repositories with
+  contents read, send it to github.com for their owner only, rewrite ssh URLs to https,
+  and make cargo fetch through the git CLI.
+
+# Why an App token and not a deploy key: a deploy key reads one repository, so a workspace
+# with two private dependencies needs two keys, two secrets and an ssh config mapping a host
+# alias to each, and every new dependency is a new secret in every consumer. One App
+# installation serves every repository it is granted, the token it mints lives an hour and
+# is revoked when the job ends, and forge's workflows already mint App tokens the same way
+# (mint-app-token). Supporting both would double the paths to test for no consumer.
+#
+# Where the token goes: a git config file under RUNNER_TEMP that GIT_CONFIG_GLOBAL points
+# at for the rest of the job, as an http.extraheader scoped to https://github.com/OWNER/.
+# Not ~/.gitconfig (a self-hosted runner keeps it), not the workspace (scanned by trivy,
+# uploaded by artifact steps), not a rewritten URL (echoed in errors). RUNNER_TEMP is
+# emptied when the job ends, and actions/create-github-app-token revokes the token in its
+# post step. Steps that save caches read ~/.cargo, target/ and mise's directory, none of
+# which hold it; the fetched sources in ~/.cargo/git do not carry it either.
+#
+# One owner per call: an installation token covers the repositories of one owner. A list
+# spanning two owners fails, naming the constraint. A job that needs two owners calls this
+# action once per owner; the second call adds to the first's config.
+
+inputs:
+  repositories:
+    description: >-
+      The private repositories the job fetches, as owner/name, comma- or
+      whitespace-separated, all under one owner. The token is scoped to exactly these.
+    required: true
+  private-key:
+    description: The App's private key, e.g. secrets.GH_APP_PRIVATE_KEY.
+    required: true
+  client-id:
+    description: The App's client id, e.g. vars.GH_APP_CLIENT_ID.
+    required: true
+outputs:
+  owner:
+    description: The owner the token is scoped to.
+    value: ${{ steps.plan.outputs.owner }}
+
+runs:
+  using: composite
+  steps:
+    # Required inputs are not enforced for composite actions; plan checks them, so a
+    # missing secret fails here with a message rather than inside the mint.
+    - name: Check the dependency list
+      id: plan
+      shell: bash
+      env:
+        REPOSITORIES: ${{ inputs.repositories }}
+        CLIENT_ID: ${{ inputs.client-id }}
+        HAS_PRIVATE_KEY: ${{ inputs.private-key != '' }}
+      run: '"$GITHUB_ACTION_PATH/private-git-deps.sh" plan'
+
+    # A composite action's `uses: ./path` resolves against the workspace, not this action's
+    # directory, so mint-app-token is copied in from beside this action (as apt-pool-push
+    # does), which keeps both at the ref this action was loaded from. Kept out of git's
+    # view so the caller's gates do not see it as a change.
+    - name: Stage forge helper actions
+      shell: bash
+      run: |
+        set -euo pipefail
+        dest="${GITHUB_WORKSPACE}/.private-git-deps/actions"
+        rm -rf "$dest"
+        mkdir -p "$dest"
+        cp -R "${GITHUB_ACTION_PATH}/../mint-app-token" "$dest/"
+        exclude="${GITHUB_WORKSPACE}/.git/info/exclude"
+        if [ -d "${exclude%/*}" ] && ! grep -qxF '/.private-git-deps/' "$exclude" 2>/dev/null; then
+          echo '/.private-git-deps/' >>"$exclude"
+        fi
+
+    - name: Mint a read-only token for the dependencies (GitHub App)
+      id: token
+      uses: ./.private-git-deps/actions/mint-app-token
+      with:
+        client-id: ${{ inputs.client-id }}
+        private-key: ${{ inputs.private-key }}
+        owner: ${{ steps.plan.outputs.owner }}
+        repositories: ${{ steps.plan.outputs.names }}
+        permission-contents: read
+
+    - name: Point git at the token
+      shell: bash
+      env:
+        TOKEN: ${{ steps.token.outputs.token }}
+        OWNER: ${{ steps.plan.outputs.owner }}
+      run: '"$GITHUB_ACTION_PATH/private-git-deps.sh" configure'

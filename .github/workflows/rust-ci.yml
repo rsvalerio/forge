@@ -9,8 +9,15 @@ name: Rust CI
 # Tools come from the caller's own mise.toml, the same file its developers run
 # `mise install` against: ops, the tools its gates call (cargo-deny, cargo-machete,
 # cargo-edit and trivy by default), and `rust` itself (mise installs it through rustup;
-# without it, the runner's stable toolchain is used). Nothing here loads forge's actions
-# or forge's mise.toml, so there is no forge checkout and no `forge-ref`.
+# without it, the runner's stable toolchain is used). Nothing here loads forge's mise.toml,
+# and forge's actions are loaded only for private git dependencies (below): a caller that
+# lists none gets no forge checkout, and its `forge-ref` is unused.
+#
+# Private git dependencies: `private-git-deps` lists the private repositories the
+# workspace's Cargo.toml fetches over git. Every job then runs actions/private-git-deps
+# after checkout, which mints a contents-read App token scoped to exactly those
+# repositories (GH_APP_PRIVATE_KEY) and points git and cargo at it for the rest of the job
+# (docs/consuming.md, "Private git dependencies").
 #
 # oxydraw's `frontend` job is deliberately NOT here — it is Bun/SPA-specific and has one
 # consumer (see PLAN.md open question 4). It stays in oxydraw's own ci.yml.
@@ -42,6 +49,35 @@ on:
           `cargo check --workspace --all-features --all-targets` on it.
         type: boolean
         default: false
+      private-git-deps:
+        description: >-
+          Private GitHub repositories the workspace fetches as git dependencies, as
+          owner/name, comma- or whitespace-separated, all under one owner. Each job mints a
+          contents-read App token scoped to exactly these and fetches with it, for ssh://
+          and https:// dependency URLs alike. Needs the GH_APP_PRIVATE_KEY secret. Empty
+          (the default) changes nothing.
+        type: string
+        default: ""
+      app-client-id:
+        description: >-
+          GitHub App client id, used only with `private-git-deps`. Defaults to the caller's
+          `vars.GH_APP_CLIENT_ID`; pass explicitly if the variable is not visible to this
+          workflow.
+        type: string
+        default: ""
+      forge-ref:
+        description: >-
+          Ref of rsvalerio/forge to load actions/private-git-deps from, used only with
+          `private-git-deps`. Pin it to the same SHA as the `uses:` line if you SHA-pin
+          (docs/versioning.md).
+        type: string
+        default: v1
+    secrets:
+      GH_APP_PRIVATE_KEY:
+        description: >-
+          Private key of the GitHub App that mints the token for `private-git-deps`. The
+          App must be installed on their owner with `contents: read` on each of them.
+        required: false
 
 # The ceiling every consumer runs under, as in the other workflows here. A reusable
 # workflow that declares none inherits whatever the caller granted — and a caller that
@@ -52,7 +88,8 @@ on:
 # `contents: read` is the whole need: check out, and download release binaries through
 # mise (GITHUB_TOKEN only lifts the anonymous rate limit). The mise and target/ caches
 # reach the Actions cache through ACTIONS_RUNTIME_TOKEN, not GITHUB_TOKEN. Nothing here
-# writes or takes a secret.
+# writes. The one secret, GH_APP_PRIVATE_KEY, is optional and only mints the App token for
+# `private-git-deps`, whose permissions are the App's, not GITHUB_TOKEN's.
 permissions:
   contents: read
 
@@ -60,8 +97,9 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
-# Every job: check out, `mise install` the caller's mise.toml (jdx/mise-action caches the
-# installs, keyed on the config, and trusts the checkout's config), cache target/
+# Every job: check out, set up private git dependencies if there are any, `mise install`
+# the caller's mise.toml (jdx/mise-action caches the installs, keyed on the config, and
+# trusts the checkout's config), cache target/
 # (Swatinem/rust-cache, which also turns incremental builds off), then run one gate. Each
 # check is named after its job id.
 #
@@ -79,6 +117,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Private git dependencies (top of file). Only the two action directories are checked
+      # out, and git ignores them, so the caller's gates (trivy included) find no manifest
+      # or lockfile of forge's and no change to the tree.
+      - name: Check out forge (private git dependencies)
+        if: inputs.private-git-deps != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rsvalerio/forge
+          ref: ${{ inputs.forge-ref }}
+          path: .forge
+          persist-credentials: false
+          sparse-checkout: |
+            /actions/private-git-deps/
+            /actions/mint-app-token/
+          sparse-checkout-cone-mode: false
+      - name: Keep forge out of the caller's tree
+        if: inputs.private-git-deps != ''
+        run: echo '/.forge/' >>.git/info/exclude
+      - name: Credentials for private git dependencies
+        if: inputs.private-git-deps != ''
+        uses: ./.forge/actions/private-git-deps
+        with:
+          repositories: ${{ inputs.private-git-deps }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          client-id: ${{ inputs.app-client-id || vars.GH_APP_CLIENT_ID }}
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
           version: 2026.9.14
@@ -99,6 +162,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Private git dependencies (top of file). Only the two action directories are checked
+      # out, and git ignores them, so the caller's gates (trivy included) find no manifest
+      # or lockfile of forge's and no change to the tree.
+      - name: Check out forge (private git dependencies)
+        if: inputs.private-git-deps != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rsvalerio/forge
+          ref: ${{ inputs.forge-ref }}
+          path: .forge
+          persist-credentials: false
+          sparse-checkout: |
+            /actions/private-git-deps/
+            /actions/mint-app-token/
+          sparse-checkout-cone-mode: false
+      - name: Keep forge out of the caller's tree
+        if: inputs.private-git-deps != ''
+        run: echo '/.forge/' >>.git/info/exclude
+      - name: Credentials for private git dependencies
+        if: inputs.private-git-deps != ''
+        uses: ./.forge/actions/private-git-deps
+        with:
+          repositories: ${{ inputs.private-git-deps }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          client-id: ${{ inputs.app-client-id || vars.GH_APP_CLIENT_ID }}
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
           version: 2026.9.14
@@ -119,6 +207,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Private git dependencies (top of file). Only the two action directories are checked
+      # out, and git ignores them, so the caller's gates (trivy included) find no manifest
+      # or lockfile of forge's and no change to the tree.
+      - name: Check out forge (private git dependencies)
+        if: inputs.private-git-deps != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rsvalerio/forge
+          ref: ${{ inputs.forge-ref }}
+          path: .forge
+          persist-credentials: false
+          sparse-checkout: |
+            /actions/private-git-deps/
+            /actions/mint-app-token/
+          sparse-checkout-cone-mode: false
+      - name: Keep forge out of the caller's tree
+        if: inputs.private-git-deps != ''
+        run: echo '/.forge/' >>.git/info/exclude
+      - name: Credentials for private git dependencies
+        if: inputs.private-git-deps != ''
+        uses: ./.forge/actions/private-git-deps
+        with:
+          repositories: ${{ inputs.private-git-deps }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          client-id: ${{ inputs.app-client-id || vars.GH_APP_CLIENT_ID }}
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
           version: 2026.9.14

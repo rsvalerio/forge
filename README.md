@@ -36,6 +36,7 @@ actions/                      # composite actions — step-level, run inside the
   move-major-tag/             #   repoint the moving major tag (v1), never across a major
   setup-ops/                  #   install a pinned, sha256-verified ops release
   setup-tools/                #   install tools at mise.toml's pins: the one install method
+  private-git-deps/           #   read-only App token for private git dependencies (cargo)
 .github/workflows/            # reusable workflows — job-level, own runner
   rust-ci.yml                 #   Rust CI: `ops verify` and `ops qa`, as run locally
   bump.yml                    #   cocogitto version bump, signed commit + tag
@@ -46,6 +47,7 @@ actions/                      # composite actions — step-level, run inside the
   test-self.yml               #   forge's own CI
 ci/lint.sh                    # static checks that `ops verify` runs
 ci/fixtures/rust-ci/ops/      # the crate test-self runs rust-ci.yml against
+ci/fixtures/rust-ci/private-* # crates with a private git dependency (private-git-deps)
 ci/fixtures/setup-tools/      # the caller's mise.toml test-self runs `pins: repo` against
 templates/                    # SECURITY, CONTRIBUTING, CODE_OF_CONDUCT, issue + PR templates
 docs/                         # foundation.md: the gate contract and shared Rust config (from ops)
@@ -63,14 +65,14 @@ only that file (ops through `actions/setup-ops`, at the `ops` pin). So test-self
 with the same actionlint, shellcheck and ops you run locally, and `bump` runs the
 cocogitto and cargo-edit of the forge ref it is called at, unless its caller passes
 `tool-pins: repo` for the versions in its own `mise.toml`. `rust-ci` is the exception: it
-installs from the caller's own `mise.toml`, and its fixture's `mise.toml`
-(`ci/fixtures/rust-ci/ops/`) keeps forge's pins.
+installs from the caller's own `mise.toml`, and its fixtures' `mise.toml` files
+(`ci/fixtures/rust-ci/*/`) keep forge's pins.
 
 Those pins move by hand: Dependabot bumps `jdx/mise-action`'s SHA but reads neither
 `mise.toml` nor the mise binary version `actions/setup-tools` and `rust-ci.yml` pass the
 action (`version:`). Bump them together, in one PR, whenever a Dependabot PR moves
 `jdx/mise-action` and at least once a month otherwise: `mise latest <tool>` for each tool
-in `mise.toml` and the rust-ci fixture's (the newest [ops release](https://github.com/rsvalerio/ops/releases) for
+in `mise.toml` and the rust-ci fixtures' (the newest [ops release](https://github.com/rsvalerio/ops/releases) for
 `ops`), and the newest [jdx/mise release](https://github.com/jdx/mise/releases) for
 `version:`. Then `mise install`, `ops verify` and `ops qa` before pushing, so a new actionlint or
 shellcheck check lands together with its fixes.

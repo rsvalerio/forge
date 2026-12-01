@@ -1,2 +1,5 @@
 # Local runs of the rust-ci.yml fixtures build here.
 /*/target/
+# The private-dependency fixtures resolve their git dependency on every run: their lock
+# would pin a commit of a repository only forge's App can read.
+/private-*/Cargo.lock

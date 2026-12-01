@@ -35,8 +35,10 @@ The reusable workflows check forge out at `forge-ref` to load their composite ac
 floating on `v1` — and with `setup-tools`, the tool versions in forge's `mise.toml`
 too. That is exactly what happened in `ops`: it pinned `@v0.2.0` for weeks
 while running v0.1.2's actions, including on the job that receives `GH_APP_PRIVATE_KEY`.
-Set both refs, or neither. `rust-ci` has no `forge-ref`: it loads nothing from forge, so
-its `uses:` ref is the whole pin.
+Set both refs, or neither. `rust-ci` loads nothing from forge unless it is given
+`private-git-deps`, so for most callers its `uses:` ref is the whole pin; a caller with
+private dependencies sets its `forge-ref` too, which loads `private-git-deps` and
+`mint-app-token`.
 
 ## The one exception: forge-testbed floats on `main`
 
@@ -77,7 +79,9 @@ root and would otherwise delete `.forge`.
 
 This step is the single pattern: `bump`, `publish-deb`, `publish-deb-dist` and
 `publish-homebrew` each carry an identical `Check out forge` step, and a new reusable
-workflow that needs a composite action copies it verbatim. It cannot be shared any further.
+workflow that needs a composite action copies it verbatim. `rust-ci`'s, run only with
+`private-git-deps`, adds a sparse checkout of the two action directories it loads, so no
+manifest or lockfile of forge's lands in a workspace whose gates scan it. It cannot be shared any further.
 A composite action that did the checkout would itself have to be loaded from `.forge`, and
 a reusable workflow cannot contribute steps to another job.
 
@@ -149,7 +153,8 @@ The same release reshapes rust-ci in two more ways:
   removed. The toolchain is the caller's `rust` entry (or the runner's stable), `target/`
   is cached by `Swatinem/rust-cache` only, and the `setup-rust` action, whose only user
   was rust-ci, is removed. A caller pins ops 0.77.0 or later (the first check-only
-  `verify`) and the tools its gates call.
+  `verify`) and the tools its gates call. (`forge-ref` later came back as an optional
+  input, used only with `private-git-deps`; forge TASK-0055.)
 - **The jobs are the two gates a developer runs**: `verify` (`ops verify`) and `qa`
   (`ops qa`). `run-tests`, `run-deny` and `run-sec` are removed, and rust-ci no longer
   sets `OPS__CARGO__LOCKED`, so what CI runs is whatever the repo's `.ops.toml` makes

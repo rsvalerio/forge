@@ -78,6 +78,13 @@ program = "actions/setup-tools/setup-tools.test.sh"
 help = "setup-tools' pin resolution: forge's pins, the repository's, and the fall back"
 category = "Code Quality"
 
+# private-git-deps decides which token rust-ci mints and where git sends it: the owner
+# check and the URL rewrites and header scoping are tested against git alone, no token.
+[commands.test-private-git-deps]
+program = "actions/private-git-deps/private-git-deps.test.sh"
+help = "private-git-deps: the one-owner check, the ssh rewrites, the header scoped to the owner"
+category = "Code Quality"
+
 [commands.verify]
 commands = [
   "actionlint",
@@ -96,6 +103,7 @@ commands = [
   "test-pool-update",
   "test-move-major-tag",
   "test-setup-tools",
+  "test-private-git-deps",
 ]
 fail_fast = false
 help = "forge's full gate: every local shell test (test-self's `ops qa` check runs this)"
