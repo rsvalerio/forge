@@ -258,7 +258,9 @@ jobs:
       # real bump must then succeed: a failing pre_bump_hook fails here, and the notify job
       # reports it, instead of reading as "nothing to release" (TASK-0058). The action also
       # empties RUSTC_WRAPPER for the hooks, so a consumer's `build.rustc-wrapper` (sccache,
-      # which this runner lacks) cannot break `cargo set-version` (TASK-0059). See
+      # which this runner lacks) cannot break `cargo set-version` (TASK-0059), and ends every
+      # Markdown file the bump touched, the first bump's new CHANGELOG.md included, with
+      # exactly one newline, so it passes end-of-file-fixer (TASK-0060). See
       # actions/cog-bump, whose test runs the cases in `ops qa`.
       - name: Run cog bump --auto
         id: cog

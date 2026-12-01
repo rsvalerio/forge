@@ -80,6 +80,42 @@ if [ -z "$tag" ]; then
   exit 1
 fi
 
+# cog writes a CHANGELOG.md it creates (the first bump) with no final newline, and the
+# consumer's end-of-file-fixer then fails every pull request until someone fixes it by
+# hand. Later bumps prepend and keep the file's end, so only the first one needs this.
+# Every Markdown file the bump commit touched is normalised to end with exactly one
+# newline, which also covers a changelog under a custom `changelog.path` or a package's.
+fixed=()
+while IFS= read -r -d '' f; do
+  [ -f "$f" ] || continue
+  if [ ! -s "$f" ]; then continue; fi
+  content="$(cat "$f"; printf x)"
+  content="${content%x}"
+  trimmed="$content"
+  while [[ "$trimmed" == *$'\n' ]]; do trimmed="${trimmed%?}"; done
+  if [ -z "$trimmed" ]; then
+    want=""
+  else
+    want="$trimmed"$'\n'
+  fi
+  if [ "$content" != "$want" ]; then
+    printf '%s' "$want" >"$f"
+    git add -- "$f"
+    fixed+=("$f")
+  fi
+done < <(git diff -z --name-only --diff-filter=AM --relative "$before" HEAD -- '*.md')
+
+if [ ${#fixed[@]} -gt 0 ]; then
+  # Same message, so --skip-ci's marker survives; hooks are cog's business, not this.
+  git commit -q --amend --no-edit --no-verify
+  if [ "$(git cat-file -t "$tag")" = tag ]; then
+    git tag -f -a "$tag" -m "$(git tag -l --format='%(contents)' "$tag")" >/dev/null
+  else
+    git tag -f "$tag" >/dev/null
+  fi
+  printf 'ended with exactly one newline: %s\n' "${fixed[@]}"
+fi
+
 {
   echo "bumped=true"
   echo "tag=$tag"

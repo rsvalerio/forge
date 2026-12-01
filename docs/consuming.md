@@ -429,6 +429,9 @@ calls cargo under a config that names a wrapper, empty `RUSTC_WRAPPER` in the co
 ### What changes for the consumer
 
 - Bump commits become **Verified** — authored by `my-cloud-ci[bot]`, signed by GitHub.
+- Every Markdown file the bump commit touches ends with exactly one newline. cog creates
+  the first `CHANGELOG.md` with none, which failed `end-of-file-fixer` on every pull
+  request after a repository's first release.
 - Bump commits carry `[skip ci]`, so they no longer re-trigger the full CI + Bump cycle
   (TASK-1659). The `skip_ci` value in `cog.toml` was always defined but never applied,
   because it only takes effect when `cog bump` is passed `--skip-ci`.

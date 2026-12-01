@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Exercises cog-bump.sh against throwaway repositories with the real cocogitto: nothing to
 # release ends green with bumped=false, a failing pre_bump_hook fails (it used to read as
-# "nothing to release", forge TASK-0058), a release writes its outputs, and a consumer's
-# rustc wrapper does not reach the hooks (TASK-0059). Needs cog (test-self's `ops qa` job
-# installs it at mise.toml's pin) and no network or token; the cargo case runs where
-# cargo is on PATH.
+# "nothing to release", forge TASK-0058), a consumer's rustc wrapper does not reach the
+# hooks (TASK-0059), and a release writes its outputs and a CHANGELOG.md that ends with
+# exactly one newline (TASK-0060). Needs cog (test-self's `ops qa` job installs it at
+# mise.toml's pin) and no network or token; the cargo case runs where cargo is on PATH,
+# and the end-of-file-fixer check where ops is.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -92,6 +93,31 @@ base=$base"
 [ "$(git -C "$repo" rev-parse 'v0.2.0^{commit}')" = "$(git -C "$repo" rev-parse HEAD)" ] \
   || fail "v0.2.0 does not point at the bump commit"
 git -C "$repo" log -1 --format=%B | grep -qF '[skip ci]' || fail "--skip-ci was not applied"
+
+# ends_with_one_newline FILE
+ends_with_one_newline() {
+  [ -s "$1" ] || fail "$1 is missing or empty"
+  [ "$(tail -c1 "$1" | od -An -c | tr -d ' ')" = '\n' ] || fail "$1 has no final newline"
+  [ "$(tail -c2 "$1" | od -An -c | tr -d ' ')" != '\n\n' ] || fail "$1 ends with a blank line"
+}
+
+echo "the first bump's new CHANGELOG.md ends with exactly one newline"
+ends_with_one_newline "$repo/CHANGELOG.md"
+[ -z "$(git -C "$repo" status --porcelain)" ] || fail "the fix was left uncommitted"
+if command -v ops >/dev/null; then
+  (cd "$repo" && ops end-of-file-fixer --check --tracked) >"$work/eof" 2>&1 \
+    || fail "end-of-file-fixer rejects the bump: $(cat "$work/eof")"
+fi
+
+echo "a later bump keeps it that way"
+commit "fix: something else"
+base="$(git -C "$repo" rev-parse HEAD)"
+run_bump
+[ "$status" = 0 ] || fail "the second release exited $status: $log"
+grep -qx 'tag=v0.2.1' <<<"$output" || fail "the second release wrote '$output'"
+ends_with_one_newline "$repo/CHANGELOG.md"
+[ "$(git -C "$repo" rev-parse 'v0.2.1^{commit}')" = "$(git -C "$repo" rev-parse HEAD)" ] \
+  || fail "v0.2.1 does not point at the bump commit"
 
 echo "a consumer's rustc wrapper does not reach the hooks"
 new_repo wrapper 'tag_prefix = "v"
