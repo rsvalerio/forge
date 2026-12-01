@@ -802,6 +802,127 @@ metadata inputs (`description`, `maintainer`, `section`, `depends`, `homepage`,
 
 ---
 
+## publish-ghcr
+
+A multi-arch container image on ghcr.io, as a cargo-dist custom publish job next to
+`publish-homebrew` and `publish-deb-dist`. It takes the version from the plan, builds your
+Dockerfile once per platform on a native runner, pushes each image by digest, and joins
+the digests into one manifest tagged `<image>:<version>` and `<image>:latest`. It needs no
+secrets: it logs in with the run's `GITHUB_TOKEN`, and only needs `packages: write`.
+
+Wiring it up takes three edits in the consumer, plus one manual step after the first
+release.
+
+**1. A local wrapper**, `.github/workflows/publish-ghcr.yml`. `publish-jobs` resolves a
+local path, and `dist generate` never touches this file:
+
+```yaml
+name: Publish image
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+jobs:
+  image:
+    uses: rsvalerio/forge/.github/workflows/publish-ghcr.yml@v1
+    with:
+      plan: ${{ inputs.plan }}
+      labels: |
+        org.opencontainers.image.licenses=Apache-2.0
+```
+
+The chain is `release.yml` → wrapper → forge, which is 3 of the 4 permitted nesting
+levels. There is no `secrets:` block, because the workflow takes none.
+
+**2. The `publish-jobs` line** in `dist-workspace.toml`:
+
+```toml
+publish-jobs = ["./publish-homebrew", "./publish-deb-dist", "./publish-ghcr"]
+```
+
+**3. `release.yml`: the job, plus the `announce` edit.** Add the job next to the other
+custom publish jobs:
+
+```yaml
+  custom-publish-ghcr:
+    needs:
+      - plan
+      - host
+    if: ${{ !fromJson(needs.plan.outputs.val).announcement_is_prerelease || fromJson(needs.plan.outputs.val).publish_prereleases }}
+    uses: ./.github/workflows/publish-ghcr.yml
+    with:
+      plan: ${{ needs.plan.outputs.val }}
+    # publish-ghcr's build and manifest jobs declare `contents: read` (the checkout)
+    # and `packages: write` (the push), and a called workflow can only narrow what its
+    # caller grants. dist's generated block for a custom job (`id-token` + `packages`)
+    # leaves `contents` at `none`, and the run then fails before it starts.
+    permissions:
+      "contents": "read"
+      "packages": "write"
+```
+
+Then make `announce` wait for it, and still run when it skips itself on a prerelease:
+
+```diff
+   announce:
+     needs:
+       - plan
+       - host
+       - custom-publish-homebrew
++      - custom-publish-ghcr
+-    if: ${{ always() && needs.host.result == 'success' && (needs.custom-publish-homebrew.result == 'skipped' || needs.custom-publish-homebrew.result == 'success') }}
++    if: ${{ always() && needs.host.result == 'success' && (needs.custom-publish-homebrew.result == 'skipped' || needs.custom-publish-homebrew.result == 'success') && (needs.custom-publish-ghcr.result == 'skipped' || needs.custom-publish-ghcr.result == 'success') }}
+```
+
+With `publish-deb-dist` too, `announce` needs both, and its `if:` gets one clause per
+custom job.
+
+**4. After the first release: make the package public.** GHCR creates a new package as
+**private**, so `docker pull` without credentials
+fails with `unauthorized` or `denied` until the owner changes it. There is no REST
+endpoint for that change, so it cannot be scripted or put into Terraform. In the UI: the
+package page (`https://github.com/users/<owner>/packages/container/<name>/settings`, or
+`/orgs/<org>/packages/...` for an organisation) → **Danger Zone** → **Change visibility** →
+Public. It is a one-time step: later releases push to the same package and keep its
+visibility. An organisation can block public packages altogether (**Settings** →
+**Packages**), in which case the option is greyed out until an owner allows it. The same
+settings page is where you check that the package is linked to the repository: the
+`org.opencontainers.image.source` label, which the workflow always sets, does that on the
+first push.
+
+What the workflow does:
+
+1. Picks the release in the plan and reads its `app_version`. If the plan has more than
+   one release, pass `app` to choose. A version that is not a legal image tag (a semver
+   `+build` suffix) fails the job.
+2. Builds each platform in `platforms` (default `linux/amd64,linux/arm64`) on its own
+   runner: `runner-amd64` (default `ubuntu-24.04`) and `runner-arm64` (default
+   `ubuntu-24.04-arm`). Building arm64 under QEMU instead takes the better part of an
+   hour. Any other platform fails the job. Each image is pushed **by digest only** and
+   labelled `org.opencontainers.image.source` (which links the package to the
+   repository), `.version` and `.revision`, plus any `labels` you pass. Layers are
+   cached in the Actions cache unless `cache: false`.
+3. Joins the digests with `docker buildx imagetools create` into one manifest tagged
+   `<image>:<version>` and, unless the release is a prerelease, `<image>:latest`. No tag
+   exists before this, so a failed platform never leaves a single-arch tag behind.
+
+The Dockerfile builds from source: the job checks out the commit the release run is on
+(or `ref`), not dist's tarballs. `context` (default `.`), `dockerfile` (default
+`<context>/Dockerfile`) and `build-args` are passed to the build.
+
+`image` defaults to `ghcr.io/<owner>/<repo>`, lower-cased, and is the target override from
+design rule 1; it must be on ghcr.io. **Prereleases are skipped** like the other dist
+publish jobs: when `announcement_is_prerelease` is true and `publish_prereleases` is not.
+A prerelease the plan does publish gets its version tag and never `latest`.
+`tag-latest: false` drops `latest` from releases too. `dry-run: true` builds every
+platform and stops before the manifest: nothing is pushed or tagged, and the job never
+logs in. The outputs `image`, `version` and `tags` say what was (or would be) tagged.
+
+---
+
 ## publish-crates
 
 **One consumer, `dbsec`, and only behind a manual opt-in** (PLAN.md §5): its wrapper runs

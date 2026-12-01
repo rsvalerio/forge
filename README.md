@@ -44,12 +44,14 @@ actions/                      # composite actions — step-level, run inside the
   publish-homebrew.yml
   publish-deb.yml             #   build a .deb with the consumer's command, then apt-pool-push
   publish-deb-dist.yml        #   dist custom publish job: deb-from-dist, then apt-pool-push
+  publish-ghcr.yml            #   dist custom publish job: multi-arch image on ghcr.io
   publish-crates.yml          #   real publish is a per-crate opt-in (PLAN.md §5)
   test-self.yml               #   forge's own CI
 ci/lint.sh                    # static checks that `ops verify` runs
 ci/fixtures/rust-ci/ops/      # the crate test-self runs rust-ci.yml against
 ci/fixtures/setup-tools/      # the caller's mise.toml test-self runs `pins: repo` against
 ci/fixtures/deb-service-smoke/ # the service package test-self runs deb-service-smoke against
+ci/fixtures/publish-ghcr/     # the Dockerfile test-self builds through publish-ghcr.yml (dry run)
 templates/                    # SECURITY, CONTRIBUTING, CODE_OF_CONDUCT, issue + PR templates
 docs/                         # foundation.md: the gate contract and shared Rust config (from ops)
 mise.toml                     # every tool version: forge's workflows, and the local gates
@@ -139,6 +141,7 @@ the templates and the docs. The shared Rust configs moved to ops's foundation te
 | `publish-crates.yml` | `dbsec@v1` (real publish behind a manual opt-in), `forge-testbed@main` |
 | `publish-deb-dist.yml` | `ops@v1` |
 | `publish-deb.yml`, `publish-homebrew.yml` | `forge-testbed@main` only |
+| `publish-ghcr.yml` | none yet (test-self dry run; extracted from valycheck's local copy) |
 
 Deliberately not done yet:
 
