@@ -95,6 +95,13 @@ program = "actions/deb-from-dist/deb-from-dist.test.sh"
 help = "deb-from-dist: plain and service packages, libc6 Depends, generated maintainer scripts"
 category = "Code Quality"
 
+# private-git-deps decides which token rust-ci mints and where git sends it: the owner
+# check and the URL rewrites and header scoping are tested against git alone, no token.
+[commands.test-private-git-deps]
+program = "actions/private-git-deps/private-git-deps.test.sh"
+help = "private-git-deps: the one-owner check, the ssh rewrites, the header scoped to the owner"
+category = "Code Quality"
+
 [commands.verify]
 commands = [
   "actionlint",
@@ -115,6 +122,7 @@ commands = [
   "test-setup-tools",
   "test-cog-bump",
   "test-deb-from-dist",
+  "test-private-git-deps",
 ]
 fail_fast = false
 help = "forge's full gate: every local shell test (test-self's `ops qa` check runs this)"

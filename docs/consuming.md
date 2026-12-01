@@ -79,8 +79,9 @@ What the default gates hold a repo to:
   cargo command, local and CI, builds against the committed `Cargo.lock`. rust-ci sets
   nothing a local run does not, so it is never on in CI alone.
 
-`target/` is cached with `Swatinem/rust-cache`. rust-ci loads nothing from forge, so it
-has no `forge-ref`: the `uses:` ref is the whole pin.
+`target/` is cached with `Swatinem/rust-cache`. rust-ci loads nothing from forge unless
+you list private git dependencies (below), so for most callers the `uses:` ref is the
+whole pin; with them, `forge-ref` picks the ref `actions/private-git-deps` is loaded from.
 
 ### Moving off the cargo engine
 
@@ -113,6 +114,80 @@ unless `clippy.toml`'s `msrv` equals it, installs exactly that toolchain and run
 `cargo check --workspace --all-features --all-targets` on it. It catches what clippy's
 `incompatible_msrv` cannot, such as language features newer than the floor. Off by
 default, because a repo without both keys would fail it.
+
+### Private git dependencies
+
+A workspace whose `Cargo.toml` has a git dependency on a private repository lists those
+repositories in `private-git-deps` and passes the App key:
+
+```yaml
+jobs:
+  rust:
+    uses: rsvalerio/forge/.github/workflows/rust-ci.yml@v1
+    with:
+      private-git-deps: valycorp/event0, valycorp/dbsec
+    secrets:
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+```
+
+- **`private-git-deps`**: the repositories, as `owner/name`, comma- or
+  whitespace-separated. Every job (`verify`, `qa`, `msrv`) runs
+  [`actions/private-git-deps`](../actions/private-git-deps/action.yml) right after
+  checkout. Empty, the default, changes nothing: no forge checkout, no token, no secret
+  needed.
+- **`GH_APP_PRIVATE_KEY`** (secret) and **`app-client-id`** (input, defaulting to the
+  caller's `vars.GH_APP_CLIENT_ID`): the GitHub App the token is minted from. Missing
+  either fails the job with a message saying which. Dependabot and fork pull requests
+  receive no repository secrets, so their runs fail at that step: give Dependabot the key
+  as a Dependabot secret if its PRs must build.
+- **The App** must be installed on the dependencies' owner with **Contents: read** on
+  each listed repository (repository metadata comes with it). The token is minted with
+  `repositories:` limited to exactly the list and `permission-contents: read`, whatever
+  else the installation is granted, and is revoked when the job ends.
+- **One owner.** An installation token covers one owner's repositories, so every listed
+  repository must share an owner; a list spanning two fails, naming this constraint.
+  Workflows that call the action directly can call it once per owner.
+- **Both URL forms work**, with or without `net.git-fetch-with-cli` in your
+  `.cargo/config.toml`: `ssh://git@github.com/OWNER/...` (and the scp-like
+  `git@github.com:OWNER/...` a submodule may use) is rewritten to
+  `https://github.com/OWNER/...`, and `CARGO_NET_GIT_FETCH_WITH_CLI=true`, which overrides
+  the config file, makes cargo fetch through git so the rewrite and the token apply.
+  `Cargo.lock` keeps the URL your `Cargo.toml` wrote, so laptops fetching over ssh and CI
+  share one lockfile. Write the owner as it appears in `Cargo.toml`: git matches the
+  rewrite case-sensitively.
+- **Where the token lives.** In a git config file under `RUNNER_TEMP`, which
+  `GIT_CONFIG_GLOBAL` points at for the rest of the job, as an `Authorization` header
+  sent only to `https://github.com/OWNER/`. Not `~/.gitconfig` (a self-hosted runner
+  keeps it), not the workspace (trivy scans it, artifact steps upload it), not a URL
+  (git and cargo echo URLs in errors). The runner empties `RUNNER_TEMP` when the job
+  ends, and the header is masked in logs.
+- **What is cached.** `Swatinem/rust-cache` saves `~/.cargo/git` and `target/`, so the
+  private dependencies' sources and build output are in your repository's Actions cache.
+  Neither holds the token. The cache is scoped to your repository and readable by every
+  workflow run in it, including pull requests from forks of a public repository, which
+  restore the base branch's caches. A public repository with private dependencies
+  therefore exposes their source to any fork PR's code; keep such a repository private.
+- **Why an App token, not a deploy key.** A deploy key reads one repository, so every
+  dependency would be another secret and another ssh host alias in every consumer. One App
+  installation covers all of an owner's dependencies, its tokens expire in an hour and are
+  revoked at job end, and forge's other workflows already mint App tokens. Deploy keys
+  are not supported.
+- **`forge-ref`** (default `v1`) is the forge ref the action is loaded from, checked out
+  sparsely into `.forge/` and hidden from git. Pin it with the `uses:` ref if you
+  SHA-pin ([versioning.md](versioning.md#sha-pinning-takes-two-refs-not-one)).
+
+Another workflow that runs cargo can use the action directly, after its checkout:
+
+```yaml
+      - uses: rsvalerio/forge/actions/private-git-deps@v1
+        with:
+          repositories: valycorp/event0, valycorp/dbsec
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.GH_APP_CLIENT_ID }}
+```
+
+It copies `mint-app-token` from beside itself into `.private-git-deps/` in the workspace
+(hidden from git), as `apt-pool-push` does, so both run at the same ref.
 
 ---
 

@@ -1,0 +1,22 @@
+# test-self fixture for rust-ci.yml's `private-git-deps`: a crate with a git dependency on
+# a private repository, over an ssh:// URL, with `net.git-fetch-with-cli = false` in its
+# .cargo/config.toml (which rust-ci must override). It passes every gate rust-ci runs only
+# if the dependency was fetched. Not published, not part of any other workspace.
+#
+# The private fixture repository, rsvalerio/forge-fixture-private, holds one crate at its
+# root, on branch `main`: `forge-fixture-private`, license Apache-2.0, rust-version 1.85 or
+# lower, exporting `pub fn answer() -> u32` returning 42. forge's App is installed on it
+# with contents: read, so test-self's GH_APP_PRIVATE_KEY can mint a token for it.
+[package]
+name = "forge-fixture-private-ssh"
+version = "0.0.0"
+edition = "2021"
+# `ops msrv` builds on this exact toolchain and fails unless clippy.toml's `msrv` agrees.
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+forge-fixture-private = { git = "ssh://git@github.com/rsvalerio/forge-fixture-private", branch = "main" }
+
+# Its own workspace root, so cargo never looks further up the tree for one.
+[workspace]

@@ -1,0 +1,10 @@
+# rust-ci's qa job runs `ops deps` (cargo-deny) here. The fixture itself is unpublished;
+# its one dependency is the private fixture repository, licensed Apache-2.0, and git
+# sources are allowed from rsvalerio's repositories only.
+[licenses]
+private = { ignore = true }
+allow = ["Apache-2.0"]
+
+[sources]
+unknown-git = "deny"
+allow-org = { github = ["rsvalerio"] }

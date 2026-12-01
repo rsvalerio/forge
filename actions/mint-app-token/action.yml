@@ -30,6 +30,13 @@ inputs:
     description: Owner of the target repositories.
     required: false
     default: rsvalerio
+  permission-contents:
+    description: >-
+      Narrow the token's `contents` permission to this level (`read` or `write`). Empty
+      (the default) leaves the token every permission the App installation holds;
+      setting it grants `contents` (and `metadata: read`) and nothing else.
+    required: false
+    default: ""
 outputs:
   token:
     description: The installation access token.
@@ -72,3 +79,5 @@ runs:
         private-key: ${{ inputs.private-key }}
         owner: ${{ inputs.owner }}
         repositories: ${{ inputs.repositories }}
+        # Empty is skipped by create-github-app-token, which then inherits the installation's.
+        permission-contents: ${{ inputs.permission-contents }}

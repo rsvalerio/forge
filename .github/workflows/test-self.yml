@@ -233,6 +233,112 @@ jobs:
       working-directory: ci/fixtures/rust-ci/ops
       run-msrv: true
 
+  # rust-ci with `private-git-deps`: each fixture depends on rsvalerio/forge-fixture-private,
+  # a private repository (its contents are in the fixtures' Cargo.toml), so every gate fails
+  # unless the fetch succeeds. private-ssh uses an ssh:// URL and sets
+  # `net.git-fetch-with-cli = false`; private-https uses an https:// URL and no cargo config.
+  # forge-ref is this commit, so the action under test is this change's, not v1's. Skipped
+  # where GH_APP_PRIVATE_KEY is not available, as signed-commit below.
+  rust-ci-private-deps:
+    name: rust-ci private deps (${{ matrix.fixture }})
+    needs: changes
+    if: >-
+      !cancelled() && needs.changes.outputs.code != 'false' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [private-ssh, private-https]
+    uses: ./.github/workflows/rust-ci.yml
+    with:
+      working-directory: ci/fixtures/rust-ci/${{ matrix.fixture }}
+      run-msrv: true
+      private-git-deps: rsvalerio/forge-fixture-private
+      forge-ref: ${{ github.sha }}
+    secrets:
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+
+  # actions/private-git-deps on its own: that the fixture repository really is private (so
+  # the rust-ci job above proves something), that a list spanning two owners is refused,
+  # that both fixtures fetch once the action has run, and that the token ends up nowhere a
+  # cache, artifact or scan would read it.
+  private-git-deps:
+    name: private-git-deps fetches a private dependency, and keeps the token in RUNNER_TEMP
+    needs: changes
+    if: >-
+      !cancelled() && needs.changes.outputs.code != 'false' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Without the action, the fixture does not fetch
+        working-directory: ci/fixtures/rust-ci/private-https
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+        run: |
+          if cargo fetch; then
+            echo "::error::rsvalerio/forge-fixture-private fetched without credentials; it must be private"
+            exit 1
+          fi
+
+      - name: Two owners are refused
+        id: two-owners
+        continue-on-error: true
+        uses: ./actions/private-git-deps
+        with:
+          repositories: rsvalerio/forge-fixture-private, valycorp/event0
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.GH_APP_CLIENT_ID }}
+
+      - name: Assert the two-owner list failed
+        if: steps.two-owners.outcome != 'failure'
+        run: |
+          echo "::error::private-git-deps accepted repositories under two owners"
+          exit 1
+
+      - name: Credentials for the fixture
+        uses: ./actions/private-git-deps
+        with:
+          repositories: rsvalerio/forge-fixture-private
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.GH_APP_CLIENT_ID }}
+
+      - name: Both fixtures fetch, ssh:// and https://
+        run: |
+          set -euo pipefail
+          for fixture in private-ssh private-https; do
+            (cd "ci/fixtures/rust-ci/${fixture}" && cargo fetch)
+          done
+
+      - name: The token is in RUNNER_TEMP only
+        run: |
+          set -euo pipefail
+          case "$GIT_CONFIG_GLOBAL" in
+            "$RUNNER_TEMP"/*) ;;
+            *) echo "::error::GIT_CONFIG_GLOBAL is '$GIT_CONFIG_GLOBAL', not under RUNNER_TEMP"; exit 1 ;;
+          esac
+          header="$(git config --global --get-urlmatch http.extraheader https://github.com/rsvalerio/forge-fixture-private)"
+          token="$(base64 -d <<<"${header##* }" | cut -d: -f2-)"
+          echo "::add-mask::$token"
+          [ -n "$token" ] || { echo "::error::no token header for rsvalerio"; exit 1; }
+          [ -z "$(git config --global --get-urlmatch http.extraheader https://github.com/rust-lang/cargo || true)" ] \
+            || { echo "::error::the header reaches another owner"; exit 1; }
+          for place in "$HOME/.gitconfig" "$HOME/.cargo" "$GITHUB_WORKSPACE"; do
+            if [ -e "$place" ] && grep -rqsF -e "$token" -e "${header##* }" "$place"; then
+              echo "::error::the token is in ${place}"
+              exit 1
+            fi
+          done
+
   # `pins: repo`, what bump.yml's `tool-pins: repo` passes: a tool the caller's mise.toml
   # pins installs at that pin, one it does not pin at forge's. The fixture pins cocogitto
   # behind forge's mise.toml and leaves yq out. actions/setup-tools/setup-tools.test.sh
