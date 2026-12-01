@@ -78,6 +78,15 @@ program = "actions/setup-tools/setup-tools.test.sh"
 help = "setup-tools' pin resolution: forge's pins, the repository's, and the fall back"
 category = "Code Quality"
 
+# Service mode writes maintainer scripts that run as root on every install, and the
+# libc6 Depends decides where a package installs, so both are tested against a local
+# stand-in for a dist release; the scripts run against stubs. The real dpkg run is
+# test-self's deb-from-dist job.
+[commands.test-deb-from-dist]
+program = "actions/deb-from-dist/deb-from-dist.test.sh"
+help = "deb-from-dist: plain and service packages, libc6 Depends, generated maintainer scripts"
+category = "Code Quality"
+
 [commands.verify]
 commands = [
   "actionlint",
@@ -96,6 +105,7 @@ commands = [
   "test-pool-update",
   "test-move-major-tag",
   "test-setup-tools",
+  "test-deb-from-dist",
 ]
 fail_fast = false
 help = "forge's full gate: every local shell test (test-self's `ops qa` check runs this)"

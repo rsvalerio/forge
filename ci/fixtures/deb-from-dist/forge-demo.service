@@ -1,0 +1,15 @@
+# test-self's service-mode fixture for actions/deb-from-dist: packaged, enabled, never
+# started by the package (ExecStart only prints the version if someone does start it).
+[Unit]
+Description=forge deb-from-dist service-mode fixture
+
+[Service]
+Type=oneshot
+User=forge-demo
+Group=forge-demo
+EnvironmentFile=/etc/forge-demo/forge-demo.env
+ExecStart=/usr/bin/ops --version
+StateDirectory=forge-demo
+
+[Install]
+WantedBy=multi-user.target

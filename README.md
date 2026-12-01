@@ -47,6 +47,7 @@ actions/                      # composite actions — step-level, run inside the
 ci/lint.sh                    # static checks that `ops verify` runs
 ci/fixtures/rust-ci/ops/      # the crate test-self runs rust-ci.yml against
 ci/fixtures/setup-tools/      # the caller's mise.toml test-self runs `pins: repo` against
+ci/fixtures/deb-from-dist/    # the unit, conffiles and fragments of deb-from-dist's service-mode tests
 templates/                    # SECURITY, CONTRIBUTING, CODE_OF_CONDUCT, issue + PR templates
 docs/                         # foundation.md: the gate contract and shared Rust config (from ops)
 mise.toml                     # every tool version: forge's workflows, and the local gates
