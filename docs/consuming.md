@@ -410,6 +410,22 @@ A self-hosted runner still has to provide what that install uses:
 `rust-toolchain: ""` skips the toolchain install, for a runner that already puts `cargo`
 on the job's `PATH`, or a consumer whose `install-tools` and cog hooks need no Rust.
 
+### A rustc wrapper in your cargo config (`sccache`)
+
+The cog step runs with `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER` set to the empty
+string, which overrides `build.rustc-wrapper` (and `rustc-workspace-wrapper`) in your
+`.cargo/config.toml` and turns the wrapper off. The bump builds nothing, but
+`cargo set-version` runs `cargo metadata`, which probes rustc through the wrapper, and the
+bump runner has no sccache: before this the hook failed with
+``could not execute process `sccache .../rustc -vV` ``. Drop any workaround of your own,
+such as `env RUSTC_WRAPPER= cargo set-version {{version}}` in `cog.toml`; the plain
+`cargo set-version {{version}}` works.
+
+[publish-crates](#publish-crates) does the same for `cargo publish`. rust-ci runs your
+own `mise.toml` environment, so a wrapper it sets up there is yours to provide.
+[publish-deb](#publish-deb)'s `build-command` is yours too and runs as written: if it
+calls cargo under a config that names a wrapper, empty `RUSTC_WRAPPER` in the command.
+
 ### What changes for the consumer
 
 - Bump commits become **Verified** — authored by `my-cloud-ci[bot]`, signed by GitHub.
@@ -721,6 +737,10 @@ Before any repo can publish at all:
    crate — mostly `[workspace.package]` inheritance wiring.
 4. Check the crate names are actually available. `ops`, `event0` and `oxydraw` are short
    and plausibly taken.
+
+`cargo publish` runs with `RUSTC_WRAPPER` empty, so a `build.rustc-wrapper` (sccache) in
+your `.cargo/config.toml` does not fail it on a runner that has no sccache; see
+[bump](#a-rustc-wrapper-in-your-cargo-config-sccache).
 
 `cargo publish --workspace` handles inter-crate ordering itself. `cargo-release` and
 `release-plz` are deliberately not used: cocogitto already owns the version number, and two

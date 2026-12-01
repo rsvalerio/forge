@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Exercises cog-bump.sh against throwaway repositories with the real cocogitto: nothing to
 # release ends green with bumped=false, a failing pre_bump_hook fails (it used to read as
-# "nothing to release", forge TASK-0058), and a release writes its outputs. Needs cog
-# (test-self's `ops qa` job installs it at mise.toml's pin) and no network or token.
+# "nothing to release", forge TASK-0058), a release writes its outputs, and a consumer's
+# rustc wrapper does not reach the hooks (TASK-0059). Needs cog (test-self's `ops qa` job
+# installs it at mise.toml's pin) and no network or token; the cargo case runs where
+# cargo is on PATH.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,18 +32,19 @@ new_repo() {
   git -C "$repo" tag v0.1.0
 }
 
-# commit MESSAGE: an empty-free commit in $repo.
+# commit MESSAGE: a commit in $repo.
 commit() {
   echo "$1" >>"$repo/history.txt"
   git -C "$repo" add history.txt
   git -C "$repo" commit -q -m "$1"
 }
 
-# run_bump: runs the script in $repo; sets $status, $output ($GITHUB_OUTPUT) and $log.
+# run_bump [ENV=VALUE...]: runs the script in $repo with those variables set; sets $status,
+# $output ($GITHUB_OUTPUT) and $log.
 run_bump() {
   : >"$work/out"
   status=0
-  (cd "$repo" && GITHUB_OUTPUT="$work/out" SKIP_CI=true "$script") \
+  (cd "$repo" && env GITHUB_OUTPUT="$work/out" SKIP_CI=true "$@" "$script") \
     >"$work/log" 2>&1 || status=$?
   output="$(cat "$work/out")"
   log="$(cat "$work/log")"
@@ -89,5 +92,42 @@ base=$base"
 [ "$(git -C "$repo" rev-parse 'v0.2.0^{commit}')" = "$(git -C "$repo" rev-parse HEAD)" ] \
   || fail "v0.2.0 does not point at the bump commit"
 git -C "$repo" log -1 --format=%B | grep -qF '[skip ci]' || fail "--skip-ci was not applied"
+
+echo "a consumer's rustc wrapper does not reach the hooks"
+new_repo wrapper 'tag_prefix = "v"
+pre_bump_hooks = ["sh check-env.sh"]'
+cat >"$repo/check-env.sh" <<'EOF'
+set -eu
+[ "${RUSTC_WRAPPER-unset}" = "" ] || { echo "RUSTC_WRAPPER is '${RUSTC_WRAPPER-unset}'"; exit 1; }
+[ "${RUSTC_WORKSPACE_WRAPPER-unset}" = "" ] \
+  || { echo "RUSTC_WORKSPACE_WRAPPER is '${RUSTC_WORKSPACE_WRAPPER-unset}'"; exit 1; }
+EOF
+git -C "$repo" add check-env.sh
+commit "feat: something to release"
+run_bump RUSTC_WRAPPER=forge-no-such-wrapper RUSTC_WORKSPACE_WRAPPER=forge-no-such-wrapper
+[ "$status" = 0 ] || fail "the wrapper reached the hook: $log"
+
+# What valycheck hit: `cargo set-version` runs `cargo metadata`, which probes rustc through
+# .cargo/config.toml's build.rustc-wrapper. cargo-edit may be missing; `cargo metadata` is
+# the call that failed, so it stands in for the hook.
+if command -v cargo >/dev/null; then
+  echo "a .cargo/config.toml rustc-wrapper does not break cargo in the hooks"
+  new_repo cargo-wrapper 'tag_prefix = "v"
+pre_bump_hooks = ["cargo metadata --format-version 1 --offline"]'
+  mkdir -p "$repo/src" "$repo/.cargo"
+  printf '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n' >"$repo/Cargo.toml"
+  : >"$repo/src/lib.rs"
+  printf '[build]\nrustc-wrapper = "forge-no-such-wrapper"\n' >"$repo/.cargo/config.toml"
+  (cd "$repo" && RUSTC_WRAPPER="" cargo generate-lockfile --offline -q)
+  git -C "$repo" add -A
+  commit "feat: a crate"
+  if (cd "$repo" && cargo metadata --format-version 1 --offline >/dev/null 2>&1); then
+    fail "the fixture's wrapper does not break cargo, so this proves nothing"
+  fi
+  run_bump
+  [ "$status" = 0 ] || fail "the rustc wrapper broke the hook: $log"
+else
+  echo "skipped: no cargo on PATH for the .cargo/config.toml case"
+fi
 
 echo "ok"

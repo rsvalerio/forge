@@ -131,6 +131,11 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.trusted-auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           set -euo pipefail
+          # A caller's .cargo/config.toml may set build.rustc-wrapper (sccache, say), which
+          # this runner does not have, so cargo would fail probing rustc through it. The
+          # empty value overrides the config and turns the wrapper off; a one-shot publish
+          # has no cache to gain from one anyway. Same in bump.yml (actions/cog-bump).
+          export RUSTC_WRAPPER="" RUSTC_WORKSPACE_WRAPPER=""
           # $ARGS is a caller-supplied flag list and must word-split; quoting it would
           # pass "--workspace --allow-dirty" to cargo as one argument.
           # shellcheck disable=SC2086

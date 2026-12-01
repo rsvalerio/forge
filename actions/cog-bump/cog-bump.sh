@@ -12,6 +12,14 @@ set -euo pipefail
 
 : "${GITHUB_OUTPUT:?}"
 
+# The bump builds nothing, but a Rust consumer's pre_bump_hooks run `cargo set-version`,
+# which runs `cargo metadata`, which probes rustc through the consumer's
+# `build.rustc-wrapper` (.cargo/config.toml). The runner has no sccache, so the hook dies
+# with "could not execute process \`sccache .../rustc -vV\`". An empty value overrides the
+# config and turns the wrapper off (cargo's documented behaviour for both variables), so a
+# consumer needs no `env RUSTC_WRAPPER= cargo set-version` of its own.
+export RUSTC_WRAPPER="" RUSTC_WORKSPACE_WRAPPER=""
+
 before="$(git rev-parse HEAD)"
 
 # Decide whether there is anything to release BEFORE bumping, and then require the real
