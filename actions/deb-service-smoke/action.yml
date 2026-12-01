@@ -1,0 +1,146 @@
+name: deb service smoke test
+description: >-
+  Install a service .deb on a runner that runs systemd and take it through the life apt
+  gives it: install (system user, file modes, unit verified, enabled but not started),
+  start and a health URL, reload, upgrade, then purge, which must remove the state. The
+  unit's journal is printed when any of it fails.
+
+# Lifted from valycheck's CI `deb` job, where this cycle caught three packaging bugs before
+# the first release (a state directory left behind by purge, a conffile with the wrong
+# group, a unit started on install). Nothing in it is specific to one package: what is
+# expected comes in as inputs, and app-specific checks run through `setup` and `checks`.
+# The work is in deb-service-smoke.sh; inputs reach it through the environment, never
+# through ${{ }} inside the script, so a command in `setup` or `checks` is only ever run as
+# a script file.
+
+inputs:
+  deb:
+    description: Path to the .deb under test.
+    required: true
+  package:
+    description: Debian package name. Defaults to the .deb's own Package field.
+    required: false
+    default: ""
+  unit:
+    description: >-
+      systemd unit under test; `.service` is appended when the name has no suffix.
+      Defaults to the package name.
+    required: false
+    default: ""
+  user:
+    description: >-
+      System user the package must create (checked with getent, and its uid must be a
+      system uid, below 1000). Empty skips the check.
+    required: false
+    default: ""
+  paths:
+    description: >-
+      Expected paths after install, one per line as `<path> <owner>:<group> <mode>` with
+      the mode as `stat -c %a` prints it, e.g. `/var/lib/app app:app 750`. Checked again
+      after the upgrade. Blank lines and lines starting with `#` are ignored.
+    required: false
+    default: ""
+  enabled-on-install:
+    description: >-
+      `true` requires the unit to be enabled after a fresh install, `false` requires it not to be.
+    required: false
+    default: "true"
+  started-on-install:
+    description: >-
+      `false` requires the unit to be inactive after a fresh install, `true` requires it to be running.
+    required: false
+    default: "false"
+  verify-unit:
+    description: Run `systemd-analyze verify` on the installed unit file.
+    required: false
+    default: "true"
+  setup:
+    description: >-
+      Bash commands run after the install checks and before the unit is started (as the
+      runner user, under `set -euo pipefail`; use sudo for root), e.g. writing a config the
+      service needs. DEB, PACKAGE, UNIT and HEALTH_URL are in their environment.
+    required: false
+    default: ""
+  health-url:
+    description: >-
+      URL that must answer (curl -f) once the unit is started, after reload and after the
+      upgrade. Empty only checks that the unit is active.
+    required: false
+    default: ""
+  health-timeout:
+    description: Seconds to wait for the unit to be active and `health-url` to answer.
+    required: false
+    default: "60"
+  checks:
+    description: >-
+      Bash commands run once the started unit is healthy and before reload: the
+      app-specific checks. Same environment as `setup`.
+    required: false
+    default: ""
+  reload:
+    description: Run `systemctl reload` and require the unit to stay up. Set `false` for a unit with no ExecReload.
+    required: false
+    default: "true"
+  upgrade:
+    description: >-
+      Install the package again over the running one (`upgrade-deb`, or the same .deb with
+      --reinstall) and require the unit to be running and healthy afterwards.
+    required: false
+    default: "true"
+  upgrade-deb:
+    description: A newer .deb of the same package to upgrade to. Defaults to reinstalling `deb`.
+    required: false
+    default: ""
+  kept-on-upgrade:
+    description: >-
+      Paths (one per line) that must still exist after the upgrade, e.g. the service's
+      database under its state directory. Checked as root.
+    required: false
+    default: ""
+  purge:
+    description: Purge the package at the end and require the unit and `purged-paths` to be gone.
+    required: false
+    default: "true"
+  purged-paths:
+    description: >-
+      Paths (one per line) that must not exist after the purge, e.g. the state directory
+      and the conffile directory. The unit file is always checked.
+    required: false
+    default: ""
+  journal-lines:
+    description: Lines of the unit's journal printed on failure.
+    required: false
+    default: "200"
+
+outputs:
+  unit-path:
+    description: The installed unit file, as systemd reports its FragmentPath.
+    value: ${{ steps.smoke.outputs.unit-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install, start, reload, upgrade and purge the service package
+      id: smoke
+      shell: bash
+      env:
+        DEB: ${{ inputs.deb }}
+        PACKAGE: ${{ inputs.package }}
+        UNIT: ${{ inputs.unit }}
+        SERVICE_USER: ${{ inputs.user }}
+        EXPECT_PATHS: ${{ inputs.paths }}
+        ENABLED_ON_INSTALL: ${{ inputs.enabled-on-install }}
+        STARTED_ON_INSTALL: ${{ inputs.started-on-install }}
+        VERIFY_UNIT: ${{ inputs.verify-unit }}
+        SETUP: ${{ inputs.setup }}
+        HEALTH_URL: ${{ inputs.health-url }}
+        HEALTH_TIMEOUT: ${{ inputs.health-timeout }}
+        CHECKS: ${{ inputs.checks }}
+        RELOAD: ${{ inputs.reload }}
+        UPGRADE: ${{ inputs.upgrade }}
+        UPGRADE_DEB: ${{ inputs.upgrade-deb }}
+        KEPT_ON_UPGRADE: ${{ inputs.kept-on-upgrade }}
+        PURGE: ${{ inputs.purge }}
+        PURGED_PATHS: ${{ inputs.purged-paths }}
+        JOURNAL_LINES: ${{ inputs.journal-lines }}
+      run: '"${GITHUB_ACTION_PATH}/deb-service-smoke.sh"'

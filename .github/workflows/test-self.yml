@@ -395,6 +395,85 @@ jobs:
           echo "::error::deb-from-dist accepted aarch64-apple-darwin"
           exit 1
 
+  # A real service package through deb-service-smoke on the runner's own systemd: once
+  # reinstalling over itself, once upgrading to a newer version, and once with a wrong
+  # expected mode, which must fail the step. The fixture (ci/fixtures/deb-service-smoke)
+  # is packaged the way a service is: system user, group-only conffile, 0750 state
+  # directory, unit enabled but not started on install, state removed on purge.
+  deb-service-smoke:
+    name: deb-service-smoke on a fixture service
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the fixture service package, 1.0 and 1.1
+        id: fixture
+        run: |
+          set -euo pipefail
+          {
+            echo "v1=$(ci/fixtures/deb-service-smoke/build.sh 1.0 "$RUNNER_TEMP/debs")"
+            echo "v2=$(ci/fixtures/deb-service-smoke/build.sh 1.1 "$RUNNER_TEMP/debs")"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Install, start, reload, reinstall and purge
+        id: reinstall
+        uses: ./actions/deb-service-smoke
+        with:
+          deb: ${{ steps.fixture.outputs.v1 }}
+          user: forge-smoke
+          paths: |
+            /etc/forge-smoke/forge-smoke.conf root:forge-smoke 640
+            /var/lib/forge-smoke forge-smoke:forge-smoke 750
+          setup: |
+            [ "$PACKAGE" = forge-smoke ] && [ "$UNIT" = forge-smoke.service ]
+          health-url: http://127.0.0.1:18080/healthz
+          checks: |
+            [ "$(curl -fsS "$HEALTH_URL")" = ok ]
+          kept-on-upgrade: /var/lib/forge-smoke/healthz
+          purged-paths: |
+            /var/lib/forge-smoke
+            /etc/forge-smoke
+
+      - name: The unit-path output names the installed unit
+        env:
+          UNIT_PATH: ${{ steps.reinstall.outputs.unit-path }}
+        run: |
+          [ "$UNIT_PATH" = /usr/lib/systemd/system/forge-smoke.service ] \
+            || { echo "::error::unit-path output is '$UNIT_PATH'"; exit 1; }
+
+      - name: The same cycle, upgrading 1.0 to 1.1
+        uses: ./actions/deb-service-smoke
+        with:
+          deb: ${{ steps.fixture.outputs.v1 }}
+          upgrade-deb: ${{ steps.fixture.outputs.v2 }}
+          unit: forge-smoke.service
+          user: forge-smoke
+          paths: |
+            /etc/forge-smoke/forge-smoke.conf root:forge-smoke 640
+            /var/lib/forge-smoke forge-smoke:forge-smoke 750
+          health-url: http://127.0.0.1:18080/healthz
+          kept-on-upgrade: /var/lib/forge-smoke/healthz
+          purged-paths: /var/lib/forge-smoke
+
+      - name: A wrong expected mode fails the step
+        id: wrong-mode
+        continue-on-error: true
+        uses: ./actions/deb-service-smoke
+        with:
+          deb: ${{ steps.fixture.outputs.v1 }}
+          paths: /var/lib/forge-smoke forge-smoke:forge-smoke 755
+          health-url: http://127.0.0.1:18080/healthz
+
+      - name: Assert the wrong mode failed the step
+        if: steps.wrong-mode.outcome != 'failure'
+        run: |
+          echo "::error::deb-service-smoke accepted a 0750 state directory as 755"
+          exit 1
+
   # Proves the claim the whole verified-bump design rests on: that GraphQL
   # createCommitOnBranch — and only it — yields verified=true. Runs against a throwaway
   # branch in this repository, and always deletes it.

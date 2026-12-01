@@ -581,6 +581,84 @@ Rust toolchain. Most consumers reach it through
 
 ---
 
+## deb-service-smoke
+
+A composite action that takes a service `.deb` through what apt does to it on a user's
+machine, on a runner that runs systemd (GitHub-hosted Ubuntu runners do; containers do
+not). It comes from valycheck's CI, where it caught three packaging bugs before the first
+release. It runs as a step after the package is built, so the job keeps its own build
+steps and adds only what is specific to the application.
+
+```yaml
+      # valycheck's deb job: build the .deb, then
+      - uses: rsvalerio/forge/actions/deb-service-smoke@v1
+        with:
+          deb: ${{ env.DEB }}
+          user: valycheck
+          paths: |
+            /etc/valycheck/valycheck.toml root:valycheck 640
+            /etc/valycheck/valycheck.env  root:root 640
+            /var/lib/valycheck            valycheck:valycheck 750
+          health-url: http://127.0.0.1:3001/healthz
+          # Unprivileged ICMP off, so the ping monitor needs the unit's CAP_NET_RAW.
+          setup: |
+            sudo sysctl -w net.ipv4.ping_group_range="1 0"
+            sudo tee /etc/valycheck/valycheck.toml >/dev/null <<'EOF'
+            [[monitor]]
+            name = "loopback-ping"
+            interval = "10s"
+            check = { ping = { host = "127.0.0.1" } }
+
+            [[monitor]]
+            name = "loopback-tcp"
+            interval = "10s"
+            check = { tcp = { host = "127.0.0.1", port = 3001 } }
+            EOF
+            sudo -u valycheck valycheck --check-config --config /etc/valycheck/valycheck.toml
+          checks: |
+            up() { curl -fsS http://127.0.0.1:3001/metrics/monitors | grep -Eq "^valycheck_monitor_up\{[^}]*\"$1\"[^}]*\} 1"; }
+            for _ in $(seq 1 60); do
+              if up loopback-ping && up loopback-tcp; then break; fi
+              sleep 1
+            done
+            up loopback-ping
+            up loopback-tcp
+          kept-on-upgrade: /var/lib/valycheck/valycheck.db
+          purged-paths: /var/lib/valycheck
+```
+
+In order, failing the step at the first check that does not hold:
+
+1. **Install.** `apt-get install` of `deb`, which must be a fresh install (the package
+   not already installed). Then: `user` exists with a system uid (below 1000); every
+   `paths` line, `<path> <owner>:<group> <mode>`, matches `stat` (checked as root, so
+   paths under a 0750 directory work); `systemd-analyze verify` accepts the unit file
+   (`verify-unit: false` skips it); and the unit is enabled but not running
+   (`enabled-on-install`, `started-on-install` flip either expectation).
+2. **Start.** The `setup` commands, then `systemctl start`. The unit must be active and
+   `health-url` must answer `curl -f` within `health-timeout` seconds (default 60); a
+   unit that fails meanwhile fails the step at once. Then the `checks` commands.
+3. **Reload.** `systemctl reload`, then healthy again. `reload: false` for a unit with
+   no `ExecReload`.
+4. **Upgrade.** `upgrade-deb` installed over the running service (its version must be
+   what dpkg reports afterwards), or `deb` again with `--reinstall` when none is given.
+   The unit must be healthy again, `paths` still match (a postinst that resets a mode
+   fails here), and every `kept-on-upgrade` path must still exist. `upgrade: false`
+   skips this.
+5. **Purge.** `apt-get purge`. The package must be gone from dpkg, the unit stopped, its
+   unit file removed, and every `purged-paths` entry gone. `purge: false` leaves the
+   package installed for later steps.
+
+`setup` and `checks` are bash scripts, run as the runner user under `set -euo
+pipefail` (`sudo` is passwordless on hosted runners), with `DEB`, `PACKAGE`, `UNIT`
+and `HEALTH_URL` in their environment. `package` defaults to the `.deb`'s own
+`Package` field and `unit` to the package name, with `.service` appended when the
+name has no suffix. On failure the step prints `systemctl status` and the unit's journal
+since the step began (`journal-lines`, default 200). The `unit-path` output is the
+installed unit file.
+
+---
+
 ## publish-deb-dist
 
 The apt counterpart of `publish-homebrew`, for cargo-dist projects (ops, oxydraw,
