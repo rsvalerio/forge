@@ -100,7 +100,9 @@ change (see [What counts as a breaking change](#what-counts-as-a-breaking-change
 
 - **`runs-on`.** `publish-deb`, `publish-deb-dist` and `publish-homebrew` default to
   `ubuntu-22.04`, carried over from the consumer workflows they were extracted from.
-  `bump`, `publish-crates` and `rust-ci` default to `ubuntu-latest`. For `publish-deb`,
+  `bump`, `publish-crates` and `rust-ci` default to `ubuntu-latest`. `publish-ghcr` builds on
+  native per-arch runners (`runner-amd64`, `runner-arm64`) and defaults all three to the
+  `ubuntu-24.04` images its valycheck original ran on. For `publish-deb`,
   the image is where the consumer's build command compiles the package, so moving it to a
   newer image can raise the glibc the `.deb` needs. A caller that wants the other image passes
   `runs-on`. The next major can align the defaults.

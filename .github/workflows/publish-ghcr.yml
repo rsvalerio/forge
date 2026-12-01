@@ -1,0 +1,340 @@
+name: Publish container image to GHCR
+
+# A cargo-dist custom publish job, next to publish-homebrew.yml and publish-deb-dist.yml:
+# dist calls it with a single `plan` input. It builds the caller's Dockerfile once per
+# platform on a native runner (arm64 under QEMU takes the better part of an hour), pushes
+# each image by digest, then joins the digests into one multi-arch manifest tagged
+# `<image>:<version>` and, unless the release is a prerelease, `<image>:latest`.
+#
+# It needs no secrets: it logs in to ghcr.io with the run's GITHUB_TOKEN, and its build
+# and manifest jobs ask for `packages: write` and nothing else that writes. It loads no
+# composite actions from forge, so it has no `forge-ref`.
+#
+# Call chain: release.yml -> the consumer's local wrapper named in `publish-jobs` -> this.
+# That is 3 of the 4 permitted reusable-workflow nesting levels; do not add another.
+#
+# Extracted from valycorp/valycheck's local publish-ghcr.yml (its first release,
+# 2026-12-01). The first publish of a new package needs a manual visibility change; see
+# docs/consuming.md, "publish-ghcr".
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        description: cargo-dist's release plan JSON, passed through from release.yml.
+        type: string
+        required: true
+      app:
+        description: >-
+          Which of the plan's releases supplies the version, by app_name. Needed only when
+          the plan has more than one release.
+        type: string
+        required: false
+        default: ""
+      image:
+        description: >-
+          Image to publish, as `ghcr.io/<owner>/<name>` with no tag. Defaults to
+          `ghcr.io/<caller's owner/repo>`, lower-cased. Overridable so a test can build
+          under a throwaway name without touching the production image (design rule 1).
+        type: string
+        required: false
+        default: ""
+      context:
+        description: Docker build context, relative to the checkout.
+        type: string
+        required: false
+        default: "."
+      dockerfile:
+        description: Path to the Dockerfile, relative to the checkout. Defaults to `<context>/Dockerfile`.
+        type: string
+        required: false
+        default: ""
+      platforms:
+        description: >-
+          Platforms to build, comma- or whitespace-separated. Each builds on its own native
+          runner; `linux/amd64` and `linux/arm64` are the ones supported.
+        type: string
+        required: false
+        default: linux/amd64,linux/arm64
+      labels:
+        description: >-
+          Extra image labels, one `key=value` per line, e.g.
+          `org.opencontainers.image.licenses=Apache-2.0`. `org.opencontainers.image.source`,
+          `.version` and `.revision` are always set.
+        type: string
+        required: false
+        default: ""
+      build-args:
+        description: Build arguments, one `KEY=value` per line.
+        type: string
+        required: false
+        default: ""
+      tag-latest:
+        description: >-
+          Also tag `latest`. Prereleases never get it, whatever this says; set false for a
+          repository whose `latest` is maintained some other way.
+        type: boolean
+        required: false
+        default: true
+      ref:
+        description: >-
+          Ref to check out and build. Empty builds the commit the release run is on, as
+          dist's own build jobs do.
+        type: string
+        required: false
+        default: ""
+      cache:
+        description: Use the GitHub Actions cache for build layers, one scope per image and platform.
+        type: boolean
+        required: false
+        default: true
+      dry-run:
+        description: >-
+          Build every platform and compute the tags, then stop: nothing is pushed, nothing
+          is tagged, and the job never logs in to ghcr.io.
+        type: boolean
+        required: false
+        default: false
+      runner-amd64:
+        description: Runner label that builds linux/amd64.
+        type: string
+        required: false
+        default: ubuntu-24.04
+      runner-arm64:
+        description: Runner label that builds linux/arm64. It must be a native arm64 runner.
+        type: string
+        required: false
+        default: ubuntu-24.04-arm
+      runs-on:
+        description: Runner label for the plan and manifest jobs.
+        type: string
+        required: false
+        default: ubuntu-24.04
+      timeout-minutes:
+        description: Timeout of each per-platform build job.
+        type: number
+        required: false
+        default: 45
+    outputs:
+      image:
+        description: The image name, lower-cased, without a tag.
+        value: ${{ jobs.plan.outputs.image }}
+      version:
+        description: The version tag, the release's app_version.
+        value: ${{ jobs.plan.outputs.version }}
+      tags:
+        description: The full image references tagged (or, under dry-run, that would be), space-separated.
+        value: ${{ jobs.plan.outputs.tags }}
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Read the dist plan
+    runs-on: ${{ inputs.runs-on }}
+    # The caller's `if:` normally skips prereleases already (dist generates it). This is
+    # the same guard as publish-deb-dist's, so a hand-written caller that forgets it
+    # still does not publish a prerelease unless the plan asks for it.
+    if: ${{ !fromJson(inputs.plan).announcement_is_prerelease || fromJson(inputs.plan).publish_prereleases }}
+    outputs:
+      image: ${{ steps.plan.outputs.image }}
+      key: ${{ steps.plan.outputs.key }}
+      version: ${{ steps.plan.outputs.version }}
+      tags: ${{ steps.plan.outputs.tags }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - name: Read the dist plan
+        id: plan
+        env:
+          PLAN: ${{ inputs.plan }}
+          APP: ${{ inputs.app }}
+          IMAGE: ${{ inputs.image }}
+          PLATFORMS: ${{ inputs.platforms }}
+          TAG_LATEST: ${{ inputs.tag-latest }}
+          RUNNER_AMD64: ${{ inputs.runner-amd64 }}
+          RUNNER_ARM64: ${{ inputs.runner-arm64 }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::publish-ghcr: $*" >&2; exit 1; }
+
+          releases="$(jq -c '.releases // []' <<<"$PLAN")"
+          if [ -n "$APP" ]; then
+            release="$(jq -c --arg app "$APP" '[.[] | select(.app_name == $app)] | first // empty' <<<"$releases")"
+            [ -n "$release" ] || fail "no release '$APP' in the plan."
+          else
+            count="$(jq length <<<"$releases")"
+            [ "$count" = 1 ] || fail "the plan has ${count} releases" \
+              "($(jq -r '[.[].app_name] | join(", ")' <<<"$releases")); pass 'app' to pick one."
+            release="$(jq -c '.[0]' <<<"$releases")"
+          fi
+          # app_version rather than announcement_tag: in a multi-package workspace the tag
+          # is `<app>-v<version>`.
+          version="$(jq -r '.app_version // empty' <<<"$release")"
+          [ -n "$version" ] || fail "the release has no app_version."
+          # A semver build suffix (`+meta`) is not a legal tag character; fail rather
+          # than publish under a mangled tag.
+          [[ "$version" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] \
+            || fail "version '$version' is not a valid image tag."
+
+          # Registry paths must be lower case; GITHUB_REPOSITORY keeps the owner's case.
+          image="${IMAGE:-ghcr.io/${GITHUB_REPOSITORY}}"
+          image="${image,,}"
+          [[ "$image" =~ ^ghcr\.io/[a-z0-9._-]+(/[a-z0-9._-]+)+$ ]] \
+            || fail "image '$image' is not ghcr.io/<owner>/<name> without a tag; this workflow logs in to ghcr.io only."
+
+          tags="${image}:${version}"
+          prerelease="$(jq -r '.announcement_is_prerelease // false' <<<"$PLAN")"
+          if [ "$TAG_LATEST" = true ] && [ "$prerelease" != true ]; then
+            tags+=" ${image}:latest"
+          fi
+
+          matrix='[]'
+          for platform in $(tr ',' ' ' <<<"$PLATFORMS"); do
+            case "$platform" in
+              linux/amd64) runner="$RUNNER_AMD64" ;;
+              linux/arm64) runner="$RUNNER_ARM64" ;;
+              *) fail "unsupported platform '$platform': linux/amd64 and linux/arm64 have native runners." ;;
+            esac
+            matrix="$(jq -c --arg p "$platform" --arg r "$runner" --arg a "${platform#linux/}" \
+              '. + [{platform: $p, runner: $r, arch: $a}] | unique_by(.platform)' <<<"$matrix")"
+          done
+          count="$(jq length <<<"$matrix")"
+          [ "$count" -gt 0 ] || fail "no platforms to build."
+
+          # Names this image's digest artifacts and cache scopes. A fixed-length hash, so
+          # one image's artifact pattern can never match another's that it prefixes.
+          key="$(printf '%s' "$image" | sha256sum | cut -c1-12)"
+
+          {
+            echo "image=$image"
+            echo "key=$key"
+            echo "version=$version"
+            echo "tags=$tags"
+            echo "matrix=$matrix"
+            echo "count=$count"
+          } >>"$GITHUB_OUTPUT"
+          echo "image: $image"
+          echo "tags: $tags"
+          echo "platforms: $(jq -r '[.[] | "\(.platform) on \(.runner)"] | join(", ")' <<<"$matrix")"
+
+  build:
+    name: image (${{ matrix.platform }})
+    needs: plan
+    strategy:
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ${{ needs.plan.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to ghcr.io
+        if: ${{ !inputs.dry-run }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Pushed by digest only: no tag exists until the manifest job joins every platform,
+      # so a failed platform never leaves a single-arch `:<version>` behind.
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: ${{ matrix.platform }}
+          build-args: ${{ inputs.build-args }}
+          # `source` is what links the package to the repository on ghcr.io.
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.plan.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            ${{ inputs.labels }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ !inputs.dry-run }}
+          cache-from: ${{ inputs.cache && format('type=gha,scope=publish-ghcr-{0}-{1}', needs.plan.outputs.key, matrix.arch) || '' }}
+          cache-to: ${{ inputs.cache && format('type=gha,scope=publish-ghcr-{0}-{1},mode=max', needs.plan.outputs.key, matrix.arch) || '' }}
+
+      - name: Keep the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::publish-ghcr: the build reported no digest ('$DIGEST')." >&2; exit 1; }
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+          echo "$IMAGE@$DIGEST"
+
+      # Not named artifacts-*: `announce` would attach it to the release.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ghcr-digest-${{ needs.plan.outputs.key }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  manifest:
+    name: image manifest
+    needs: [plan, build]
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ghcr-digest-${{ needs.plan.outputs.key }}-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: ${{ !inputs.dry-run }}
+
+      - name: Log in to ghcr.io
+        if: ${{ !inputs.dry-run }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag the multi-arch manifest
+        env:
+          IMAGE: ${{ needs.plan.outputs.image }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAGS: ${{ needs.plan.outputs.tags }}
+          COUNT: ${{ needs.plan.outputs.count }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/digests"
+          mapfile -t digests < <(ls)
+          [ "${#digests[@]}" = "$COUNT" ] \
+            || { echo "::error::publish-ghcr: expected $COUNT digests, got ${#digests[@]}." >&2; exit 1; }
+
+          args=()
+          for tag in $TAGS; do args+=(-t "$tag"); done
+          for digest in "${digests[@]}"; do args+=("$IMAGE@sha256:$digest"); done
+
+          if [ "$DRY_RUN" = true ]; then
+            echo "::notice::dry-run: built $COUNT platform(s); would run: docker buildx imagetools create ${args[*]}"
+            exit 0
+          fi
+          docker buildx imagetools create "${args[@]}"
+          docker buildx imagetools inspect "$IMAGE:$VERSION"

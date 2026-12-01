@@ -146,6 +146,78 @@ jobs:
       dry-run: true
       auth: none
 
+  # publish-ghcr.yml under dry-run, on the fixture Dockerfile (ci/fixtures/publish-ghcr,
+  # FROM scratch so nothing is pulled). It builds every platform on its native runner and
+  # carries each digest through to the manifest job, which checks the count and stops
+  # before tagging: nothing is pushed, and the job never logs in. The image names are
+  # throwaway ones that no release publishes, so even a dry-run regression could not
+  # touch a production image. Two calls, because the `latest` rule is the part a
+  # regression would ship silently: a release gets it, a prerelease does not. The jobs
+  # grant `packages: write` only because publish-ghcr.yml declares it (a called workflow
+  # can narrow its caller's permissions, never widen them); a dry run never uses it.
+  publish-ghcr-dry-run:
+    name: publish-ghcr dry run on a fixture image
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-ghcr.yml
+    with:
+      plan: >-
+        {"announcement_is_prerelease": false, "publish_prereleases": false,
+         "releases": [{"app_name": "forge-fixture", "app_version": "1.2.3", "artifacts": []}]}
+      image: ghcr.io/rsvalerio/forge-test-self-publish-ghcr
+      context: ci/fixtures/publish-ghcr
+      dry-run: true
+
+  publish-ghcr-dry-run-prerelease:
+    name: publish-ghcr dry run on a prerelease
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-ghcr.yml
+    with:
+      plan: >-
+        {"announcement_is_prerelease": true, "publish_prereleases": true,
+         "releases": [{"app_name": "forge-fixture", "app_version": "1.3.0-rc.1", "artifacts": []},
+                      {"app_name": "other", "app_version": "9.9.9", "artifacts": []}]}
+      app: forge-fixture
+      image: ghcr.io/rsvalerio/Forge-Test-Self-Publish-GHCR-Prerelease
+      context: ci/fixtures/publish-ghcr
+      dockerfile: ci/fixtures/publish-ghcr/Dockerfile
+      platforms: linux/amd64
+      dry-run: true
+
+  publish-ghcr-tags:
+    name: publish-ghcr tags latest on releases only
+    needs: [changes, publish-ghcr-dry-run, publish-ghcr-dry-run-prerelease]
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Assert the image names and tags
+        env:
+          RELEASE_RESULT: ${{ needs.publish-ghcr-dry-run.result }}
+          PRERELEASE_RESULT: ${{ needs.publish-ghcr-dry-run-prerelease.result }}
+          RELEASE_TAGS: ${{ needs.publish-ghcr-dry-run.outputs.tags }}
+          PRERELEASE_TAGS: ${{ needs.publish-ghcr-dry-run-prerelease.outputs.tags }}
+          PRERELEASE_IMAGE: ${{ needs.publish-ghcr-dry-run-prerelease.outputs.image }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          [ "$RELEASE_RESULT" = success ] || fail "the release dry run ended '$RELEASE_RESULT'"
+          [ "$PRERELEASE_RESULT" = success ] || fail "the prerelease dry run ended '$PRERELEASE_RESULT'"
+          image=ghcr.io/rsvalerio/forge-test-self-publish-ghcr
+          [ "$RELEASE_TAGS" = "$image:1.2.3 $image:latest" ] \
+            || fail "release tags are '$RELEASE_TAGS'"
+          # Lower-cased, the `app` release picked out of two, and no latest.
+          [ "$PRERELEASE_IMAGE" = "${image}-prerelease" ] \
+            || fail "prerelease image is '$PRERELEASE_IMAGE'"
+          [ "$PRERELEASE_TAGS" = "${image}-prerelease:1.3.0-rc.1" ] \
+            || fail "prerelease tags are '$PRERELEASE_TAGS'"
+
   # rust-ci.yml is the most-consumed workflow. ci/fixtures/rust-ci/ops is a crate that
   # passes every gate it runs: `ops verify`, `ops qa`, and the msrv job (the fixture
   # declares rust-version and a matching clippy.toml msrv). Its own
