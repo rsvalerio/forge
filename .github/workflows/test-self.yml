@@ -106,7 +106,7 @@ jobs:
 
   # The shell tests need ops, cocogitto (the cog-bump test bumps throwaway repositories
   # with the real cog, at mise.toml's pin) and what the runner image ships (git, dpkg-deb,
-  # cargo); the move-major-tag test stubs `gh` itself.
+  # readelf, cargo); the move-major-tag test stubs `gh` itself.
   qa:
     name: ops qa
     needs: changes
@@ -448,6 +448,67 @@ jobs:
             || { echo "::error::expected a single pool commit"; exit 1; }
           [ "$(git -C "$work/remote.git" ls-tree --name-only HEAD:pool | wc -l)" = 2 ] \
             || { echo "::error::expected both .debs in the pool"; exit 1; }
+
+      # Service mode: the same release as a daemon package, with the fixture unit, conffiles
+      # and fragment from ci/fixtures/deb-from-dist. The generated maintainer scripts run
+      # for real here (dpkg, adduser, systemd), which the local test can only stub.
+      - name: Package ops v0.65.0 as a service
+        id: service
+        uses: ./actions/deb-from-dist
+        with:
+          tag: v0.65.0
+          repository: rsvalerio/ops
+          app: ops
+          package-name: forge-demo
+          targets: x86_64-unknown-linux-gnu
+          description: forge test-self service-mode build; not published.
+          maintainer: forge test-self <noreply@example.invalid>
+          output-dir: ${{ runner.temp }}/service
+          systemd-units: ci/fixtures/deb-from-dist/forge-demo.service
+          conffiles: |
+            ci/fixtures/deb-from-dist/forge-demo.env  /etc/forge-demo/ 0640
+            ci/fixtures/deb-from-dist/forge-demo.toml /etc/forge-demo/ 0640 root:forge-demo
+          system-user: forge-demo
+          state-dir: /var/lib/forge-demo
+          postinst-fragment: ci/fixtures/deb-from-dist/postinst.sh
+
+      - name: The service package installs, upgrades and purges
+        env:
+          DEB: ${{ steps.service.outputs.debs }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          expect_stat() { # path "owner:group mode"
+            [ "$(sudo stat -c '%U:%G %a' "$1")" = "$2" ] || fail "$1 is $(sudo stat -c '%U:%G %a' "$1"), expected $2"
+          }
+          dpkg-deb --info "$DEB"
+          dpkg-deb --field "$DEB" Depends | grep -q 'libc6 (>= ' || fail "no derived libc6 Depends"
+          # The plain ops package above owns /usr/bin/ops too.
+          sudo dpkg --purge ops
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get install -y "$DEB" | tee "$RUNNER_TEMP/install.log"
+          grep -q 'forge-demo postinst fragment: configure' "$RUNNER_TEMP/install.log" \
+            || fail "the postinst fragment did not run"
+
+          getent passwd forge-demo || fail "no forge-demo user"
+          expect_stat /var/lib/forge-demo "forge-demo:forge-demo 750"
+          expect_stat /etc/forge-demo/forge-demo.toml "root:forge-demo 640"
+          expect_stat /etc/forge-demo/forge-demo.env "root:root 640"
+          [ "$(systemctl is-enabled forge-demo.service)" = enabled ] || fail "the unit is not enabled"
+          [ "$(systemctl is-active forge-demo.service || true)" = inactive ] || fail "the unit was started on install"
+
+          # Upgrade over a locally edited conffile: the edit and the ownership both stay.
+          echo "# local edit" | sudo tee -a /etc/forge-demo/forge-demo.toml >/dev/null
+          sudo chmod 0644 /etc/forge-demo/forge-demo.toml
+          sudo dpkg -i --force-confold "$DEB"
+          sudo grep -q '# local edit' /etc/forge-demo/forge-demo.toml || fail "the upgrade replaced the edited conffile"
+          expect_stat /etc/forge-demo/forge-demo.toml "root:forge-demo 640"
+
+          sudo apt-get purge -y forge-demo
+          [ ! -e /usr/lib/systemd/system/forge-demo.service ] || fail "the unit survived the purge"
+          [ ! -e /var/lib/forge-demo ] || fail "purge left the state dir"
+          [ ! -e /etc/forge-demo ] || fail "purge left /etc/forge-demo"
+          getent passwd forge-demo >/dev/null || fail "purge deleted the user (Debian policy keeps it)"
 
       - name: An unmappable target is rejected
         id: unmappable

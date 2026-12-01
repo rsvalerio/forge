@@ -1,8 +1,9 @@
 name: deb from dist
 description: >-
   Repackage cargo-dist's linux-gnu release tarballs into one .deb per architecture,
-  verifying each tarball against its .sha256 sidecar first. Needs no compile, Docker or
-  Rust toolchain. The output feeds straight into apt-pool-push.
+  verifying each tarball against its .sha256 sidecar first, optionally as a service
+  package (systemd unit, conffiles, system user, state dir, generated maintainer scripts).
+  Needs no compile, Docker or Rust toolchain. The output feeds straight into apt-pool-push.
 
 # cargo-dist already ships finished linux-gnu binaries. Wrapping one in a .deb is an unpack,
 # a control file and `dpkg-deb --root-owner-group --build`, which is what my-cloud's
@@ -82,6 +83,82 @@ inputs:
     description: Directory to write the .debs into. Defaults to a directory under RUNNER_TEMP.
     required: false
     default: ""
+  libc-depends:
+    description: >-
+      Add `libc6 (>= X)` to Depends, X being the newest GLIBC_ symbol version the binary
+      uses (read with readelf, per architecture). Skipped for a binary with no GLIBC_
+      symbols, and when `depends` already names libc6. `false` turns it off.
+    required: false
+    default: "true"
+
+  # Service mode. All optional; with none set the package is the binary and docs alone,
+  # with no maintainer scripts. docs/consuming.md ("Service packages") has the details.
+  source-dir:
+    description: >-
+      Directory the relative paths in the service-mode inputs below resolve against.
+      Defaults to the workspace (the caller's checkout).
+    required: false
+    default: ""
+  systemd-units:
+    description: >-
+      systemd unit files to install into /usr/lib/systemd/system, one path per line.
+      postinst enables each (not templates) without starting it, and try-restarts it on
+      upgrade; prerm stops and disables it on remove.
+    required: false
+    default: ""
+  conffiles:
+    description: >-
+      Files under /etc, listed in DEBIAN/conffiles so upgrades keep local edits. One per
+      line, `<source> <destination> [<mode>] [<user>:<group>]`; mode defaults to 0644 and
+      owner to root:root. A destination ending in / takes the source's file name. A
+      non-root owner (e.g. `root:<system-user>` with 0640 for a file holding secrets) is
+      applied by postinst on every configure.
+    required: false
+    default: ""
+  files:
+    description: >-
+      Other files to package, outside /etc, in the same line format as `conffiles`
+      (e.g. an example config under /usr/share/doc/<package>/).
+    required: false
+    default: ""
+  system-user:
+    description: >-
+      A static system user (and group of the same name) that postinst creates with
+      adduser if missing. Adds `adduser` to Depends. Never deleted, as Debian policy asks.
+    required: false
+    default: ""
+  state-dir:
+    description: >-
+      State directory postinst creates, owned by `system-user` (root without one), and
+      purge deletes. Must be under /var/lib, /var/cache, /var/log, /var/spool or /srv.
+      Also the system user's home.
+    required: false
+    default: ""
+  state-dir-mode:
+    description: Mode of `state-dir`.
+    required: false
+    default: "0750"
+  preinst-fragment:
+    description: >-
+      Path to a POSIX sh fragment that becomes the package's preinst. The fragments run
+      inline in the maintainer script, under `set -e`, with its arguments in $@; one that
+      calls `exit` skips the generated steps after it.
+    required: false
+    default: ""
+  postinst-fragment:
+    description: >-
+      Path to a sh fragment run in postinst after the user, state dir and ownership steps
+      and before the systemd ones.
+    required: false
+    default: ""
+  prerm-fragment:
+    description: Path to a sh fragment run in prerm before the units are stopped.
+    required: false
+    default: ""
+  postrm-fragment:
+    description: Path to a sh fragment run in postrm before purge deletes the state dir.
+    required: false
+    default: ""
 
 outputs:
   debs:
@@ -114,6 +191,18 @@ runs:
         INSTALL_PATH: ${{ inputs.install-path }}
         INCLUDE_DOCS: ${{ inputs.include-docs }}
         OUTPUT_DIR: ${{ inputs.output-dir || format('{0}/deb-from-dist', runner.temp) }}
+        LIBC_DEPENDS: ${{ inputs.libc-depends }}
+        SOURCE_DIR: ${{ inputs.source-dir || github.workspace }}
+        SYSTEMD_UNITS: ${{ inputs.systemd-units }}
+        CONFFILES: ${{ inputs.conffiles }}
+        FILES: ${{ inputs.files }}
+        SYSTEM_USER: ${{ inputs.system-user }}
+        STATE_DIR: ${{ inputs.state-dir }}
+        STATE_DIR_MODE: ${{ inputs.state-dir-mode }}
+        PREINST_FRAGMENT: ${{ inputs.preinst-fragment }}
+        POSTINST_FRAGMENT: ${{ inputs.postinst-fragment }}
+        PRERM_FRAGMENT: ${{ inputs.prerm-fragment }}
+        POSTRM_FRAGMENT: ${{ inputs.postrm-fragment }}
       run: |
         set -euo pipefail
         debs="$("${GITHUB_ACTION_PATH}/deb-from-dist.sh")"

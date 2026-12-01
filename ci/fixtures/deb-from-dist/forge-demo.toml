@@ -1,0 +1,2 @@
+# A conffile that "holds secrets": root:forge-demo 0640, applied by postinst.
+secret = "not-a-real-secret"

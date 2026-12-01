@@ -5,7 +5,15 @@
 # Configured through the environment (see action.yml for the meaning of each):
 #   ARTIFACTS_DIR | TAG (+ REPOSITORY)   exactly one source of tarballs
 #   VERSION  APP  PACKAGE  DESCRIPTION  MAINTAINER  SECTION  DEPENDS  HOMEPAGE
-#   TARGETS  INSTALL_PATH  INCLUDE_DOCS  OUTPUT_DIR
+#   TARGETS  INSTALL_PATH  INCLUDE_DOCS  OUTPUT_DIR  LIBC_DEPENDS
+#   Service mode, all optional: SOURCE_DIR  SYSTEMD_UNITS  CONFFILES  FILES  SYSTEM_USER
+#   STATE_DIR  STATE_DIR_MODE  PREINST_FRAGMENT  POSTINST_FRAGMENT  PRERM_FRAGMENT
+#   POSTRM_FRAGMENT
+#
+# With none of the service-mode inputs set the package is the binary plus docs, with no
+# maintainer scripts, exactly as before they existed. Any of them adds the files and
+# generates the maintainer scripts that create the user and state directory, apply file
+# ownership and drive systemd.
 #
 # Prints the absolute path of every .deb it built on stdout, one per line; everything
 # else goes to stderr.
@@ -28,6 +36,18 @@ TARGETS="${TARGETS:-}"
 INSTALL_PATH="${INSTALL_PATH:-/usr/bin}"
 INCLUDE_DOCS="${INCLUDE_DOCS:-true}"
 OUTPUT_DIR="${OUTPUT_DIR:?}"
+LIBC_DEPENDS="${LIBC_DEPENDS:-true}"
+SOURCE_DIR="${SOURCE_DIR:-$PWD}"
+SYSTEMD_UNITS="${SYSTEMD_UNITS:-}"
+CONFFILES="${CONFFILES:-}"
+FILES="${FILES:-}"
+SYSTEM_USER="${SYSTEM_USER:-}"
+STATE_DIR="${STATE_DIR:-}"
+STATE_DIR_MODE="${STATE_DIR_MODE:-0750}"
+PREINST_FRAGMENT="${PREINST_FRAGMENT:-}"
+POSTINST_FRAGMENT="${POSTINST_FRAGMENT:-}"
+PRERM_FRAGMENT="${PRERM_FRAGMENT:-}"
+POSTRM_FRAGMENT="${POSTRM_FRAGMENT:-}"
 
 [ -n "$APP" ] || err "'app' is required."
 [ -n "${DESCRIPTION//[[:space:]]/}" ] || err "'description' is required."
@@ -36,6 +56,240 @@ OUTPUT_DIR="${OUTPUT_DIR:?}"
 [[ "$INSTALL_PATH" == /* ]] || err "'install-path' must be absolute, got '$INSTALL_PATH'."
 # `..` would climb out of the staging tree and write onto the runner itself.
 [[ "/${INSTALL_PATH}/" != */../* ]] || err "'install-path' must not contain '..', got '$INSTALL_PATH'."
+
+case "$LIBC_DEPENDS" in
+  true) command -v readelf >/dev/null || err "'libc-depends' needs readelf (binutils); install it or pass libc-depends: false." ;;
+  false) ;;
+  *) err "'libc-depends' must be true or false, got '$LIBC_DEPENDS'." ;;
+esac
+
+# --- Service mode -------------------------------------------------------------------------
+# Everything below is validated and resolved once, before any target is built: the files
+# and maintainer scripts are the same for every architecture.
+
+# Names end up unquoted-safe inside the generated maintainer scripts, so they are held to
+# what adduser accepts for a system account.
+name_re='^[a-z_][a-z0-9_-]{0,31}$'
+# Paths in the package, and in the generated scripts: absolute, and no character the
+# shell or dpkg would read specially.
+path_re='^/[A-Za-z0-9._+@/-]+$'
+mode_re='^0?[0-7]{3}$'
+
+check_dest() { # what path
+  [[ "$2" =~ $path_re ]] || err "$1 '$2' must be an absolute path of letters, digits and ._+@/- only."
+  [[ "$2/" != */../* && "$2/" != */./* ]] || err "$1 '$2' must not contain '.' or '..' components."
+  [[ "$2" != /DEBIAN && "$2" != /DEBIAN/* ]] || err "$1 '$2' is inside the control area."
+}
+
+# A caller path, relative to SOURCE_DIR (the caller's checkout).
+resolve_source() { # what path
+  local p="$2"
+  [[ "$p" == /* ]] || p="${SOURCE_DIR}/${p}"
+  [ -f "$p" ] || err "$1 '$2' is not a file (relative paths resolve against '${SOURCE_DIR}')."
+  echo "$p"
+}
+
+if [ -n "$SYSTEM_USER" ]; then
+  [[ "$SYSTEM_USER" =~ $name_re ]] || err "'system-user' '$SYSTEM_USER' is not a valid system user name."
+  [ "$SYSTEM_USER" != root ] || err "'system-user' must not be root."
+fi
+if [ -n "$STATE_DIR" ]; then
+  check_dest "'state-dir'" "$STATE_DIR"
+  STATE_DIR="${STATE_DIR%/}"
+  case "$STATE_DIR" in
+    /var/lib/?*|/var/cache/?*|/var/log/?*|/var/spool/?*|/srv/?*) ;;
+    *) err "'state-dir' '$STATE_DIR' must be under /var/lib, /var/cache, /var/log, /var/spool or /srv: purge deletes it." ;;
+  esac
+fi
+[[ "$STATE_DIR_MODE" =~ $mode_re ]] || err "'state-dir-mode' '$STATE_DIR_MODE' is not an octal mode like 0750."
+
+# Every packaged path, so two entries (or an entry and the binary) cannot claim one.
+declare -A claimed=(["${INSTALL_PATH%/}/${APP}"]=binary)
+# Parallel arrays, one entry per extra file: source, destination, mode, owner, conffile.
+x_src=() x_dst=() x_mode=() x_owner=() x_conf=()
+
+# Spec lines: <source> <destination> [<mode>] [<owner>:<group>]. A destination ending in
+# / takes the source's file name. Blank lines and # comments are skipped.
+parse_specs() { # input-name conffile(true|false) text
+  local what="$1" conf="$2" line src dst mode owner extra user group
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%%#*}"
+    [ -n "${line//[[:space:]]/}" ] || continue
+    src="" dst="" mode="" owner="" extra=""
+    read -r src dst mode owner extra <<<"$line"
+    [ -n "$dst" ] || err "'${what}' line '${line}' needs a source and a destination."
+    [ -z "$extra" ] || err "'${what}' line '${line}' has more than four fields (paths cannot contain spaces)."
+    # The mode may be left out with only an owner given.
+    if [ -n "$mode" ] && [ -z "$owner" ] && [[ "$mode" == *:* ]]; then owner="$mode" mode=""; fi
+    mode="${mode:-0644}"
+    [[ "$mode" =~ $mode_re ]] || err "'${what}' line '${line}': '${mode}' is not an octal mode like 0640."
+    if [ -n "$owner" ]; then
+      [[ "$owner" == *:* ]] || err "'${what}' line '${line}': write the owner as <user>:<group>."
+      user="${owner%%:*}" group="${owner#*:}"
+      [[ "$user" =~ $name_re && "$group" =~ $name_re ]] \
+        || err "'${what}' line '${line}': '${owner}' is not a valid <user>:<group>."
+      # dpkg-deb --root-owner-group packages everything as root; postinst applies the rest.
+      [ "$owner" != root:root ] || owner=""
+    fi
+    [[ "$dst" != */ ]] || dst="${dst}$(basename "$src")"
+    check_dest "'${what}' destination" "$dst"
+    if [ "$conf" = true ]; then
+      [[ "$dst" == /etc/?* ]] || err "'conffiles' destination '${dst}' must be under /etc."
+    else
+      [[ "$dst" != /etc/* ]] || err "'files' destination '${dst}' is under /etc; list it in 'conffiles' so upgrades keep local edits."
+    fi
+    [ -z "${claimed[$dst]:-}" ] || err "'${dst}' is packaged twice."
+    claimed[$dst]="$what"
+    src="$(resolve_source "'${what}' source" "$src")"
+    x_src+=("$src")
+    x_dst+=("$dst") x_mode+=("$mode") x_owner+=("$owner") x_conf+=("$conf")
+  done <<<"$3"
+}
+
+parse_specs conffiles true "$CONFFILES"
+parse_specs files false "$FILES"
+
+# Units go to /usr/lib/systemd/system, which systemd reads on merged and split /usr alike.
+units=() enable_units=()
+unit_re='^[A-Za-z0-9:_.-]+(@[A-Za-z0-9:_.-]*)?[.](service|socket|timer|path|target|mount|automount)$'
+if [ -n "${SYSTEMD_UNITS//[[:space:]]/}" ]; then
+  read -r -a unit_paths <<<"${SYSTEMD_UNITS//[,$'\n']/ }"
+  for u in "${unit_paths[@]}"; do
+    unit="$(basename "$u")"
+    [[ "$unit" =~ $unit_re ]] \
+      || err "'systemd-units' entry '${u}' is not a systemd unit file name."
+    dst="/usr/lib/systemd/system/${unit}"
+    [ -z "${claimed[$dst]:-}" ] || err "'${dst}' is packaged twice."
+    claimed[$dst]=systemd-units
+    unit_src="$(resolve_source "'systemd-units' entry" "$u")"
+    x_src+=("$unit_src")
+    x_dst+=("$dst") x_mode+=(0644) x_owner+=("") x_conf+=(false)
+    units+=("$unit")
+    # A template (name@.service) has no instance to enable; it is only installed.
+    [[ "$unit" == *@.* ]] || enable_units+=("$unit")
+  done
+fi
+
+declare -A fragment=()
+for script in preinst postinst prerm postrm; do
+  var="${script^^}_FRAGMENT"
+  [ -n "${!var}" ] || continue
+  fragment_src="$(resolve_source "'${script}-fragment'" "${!var}")"
+  fragment[$script]="$(cat "$fragment_src")"
+  [ -n "${fragment[$script]//[[:space:]]/}" ] || err "'${script}-fragment' '${!var}' is empty."
+done
+
+owned=false
+for o in "${x_owner[@]}"; do [ -z "$o" ] || owned=true; done
+service=false
+if [ "${#units[@]}" -gt 0 ] || [ -n "$SYSTEM_USER" ] || [ -n "$STATE_DIR" ] || $owned \
+  || [ "${#fragment[@]}" -gt 0 ]; then
+  service=true
+fi
+
+# --- Maintainer scripts -------------------------------------------------------------------
+# What a hand-written daemon package does (valycheck's packaging/deb): a static system user
+# created on configure, the state directory, ownership dpkg cannot record, and systemd
+# units enabled on install but not started, restarted on upgrade if they were running,
+# stopped and disabled on remove. Purge deletes the state directory; the user stays, as
+# Debian policy asks, so files it owned elsewhere are not inherited by the next uid.
+
+script_head() {
+  printf '#!/bin/sh\n# Generated by forge actions/deb-from-dist.\nset -e\n\n'
+}
+
+# A caller fragment runs inline, with the maintainer script's arguments in $@.
+script_fragment() { # name
+  [ -n "${fragment[$1]:-}" ] || return 0
+  printf '# --- %s fragment (caller) ---\n%s\n# --- end of %s fragment ---\n\n' \
+    "$1" "${fragment[$1]}" "$1"
+}
+
+gen_preinst() {
+  script_head
+  script_fragment preinst
+  printf 'exit 0\n'
+}
+
+# The generated scripts' own $1 and $2: literal on purpose.
+# shellcheck disable=SC2016
+gen_postinst() {
+  local i dst user group
+  script_head
+  printf 'if [ "$1" = configure ]; then\n'
+  if [ -n "$SYSTEM_USER" ]; then
+    printf '    if ! getent passwd %s >/dev/null; then\n' "$SYSTEM_USER"
+    printf '        adduser --quiet --system --group --home %s --no-create-home %s\n' \
+      "${STATE_DIR:-/nonexistent}" "$SYSTEM_USER"
+    printf '    fi\n'
+  fi
+  if [ -n "$STATE_DIR" ]; then
+    # The unit's StateDirectory= would make it too, but only at the first start, and the
+    # CLI may need it before that.
+    printf '    install -d -o %s -g %s -m %s %s\n' \
+      "${SYSTEM_USER:-root}" "${SYSTEM_USER:-root}" "$STATE_DIR_MODE" "$STATE_DIR"
+  fi
+  # On every configure: an upgrade that keeps a locally changed conffile keeps the
+  # file's old ownership and mode too.
+  for i in "${!x_dst[@]}"; do
+    [ -n "${x_owner[$i]}" ] || continue
+    dst="${x_dst[$i]}" user="${x_owner[$i]%%:*}" group="${x_owner[$i]#*:}"
+    printf '    chown %s:%s %s\n' "$user" "$group" "$dst"
+    printf '    chmod %s %s\n' "${x_mode[$i]}" "$dst"
+  done
+  printf '    :\nfi\n\n'
+  script_fragment postinst
+  if [ "${#units[@]}" -gt 0 ]; then
+    printf 'if [ "$1" = configure ] && [ -d /run/systemd/system ]; then\n'
+    printf '    systemctl daemon-reload >/dev/null 2>&1 || true\n'
+    if [ "${#enable_units[@]}" -gt 0 ]; then
+      # Enabled but not started on a fresh install, so the admin can review /etc first.
+      # $2 is the version being upgraded from: restart only what was running.
+      printf '    systemctl enable %s >/dev/null 2>&1 || true\n' "${enable_units[*]}"
+      printf '    if [ -n "$2" ]; then\n'
+      printf '        systemctl try-restart %s >/dev/null 2>&1 || true\n' "${enable_units[*]}"
+      printf '    fi\n'
+    fi
+    printf 'fi\n\n'
+  fi
+  printf 'exit 0\n'
+}
+
+# The generated scripts' own $1 and $2: literal on purpose.
+# shellcheck disable=SC2016
+gen_prerm() {
+  script_head
+  script_fragment prerm
+  if [ "${#enable_units[@]}" -gt 0 ]; then
+    printf 'case "$1" in\n'
+    printf 'remove|deconfigure)\n'
+    printf '    if [ -d /run/systemd/system ]; then\n'
+    printf '        systemctl stop %s >/dev/null 2>&1 || true\n' "${enable_units[*]}"
+    printf '        systemctl disable %s >/dev/null 2>&1 || true\n' "${enable_units[*]}"
+    printf '    fi\n'
+    printf '    ;;\nesac\n\n'
+  fi
+  printf 'exit 0\n'
+}
+
+# The generated scripts' own $1 and $2: literal on purpose.
+# shellcheck disable=SC2016
+gen_postrm() {
+  script_head
+  if [ "${#units[@]}" -gt 0 ]; then
+    printf 'case "$1" in\n'
+    printf 'remove|purge)\n'
+    printf '    if [ -d /run/systemd/system ]; then\n'
+    printf '        systemctl daemon-reload >/dev/null 2>&1 || true\n'
+    printf '    fi\n'
+    printf '    ;;\nesac\n\n'
+  fi
+  script_fragment postrm
+  if [ -n "$STATE_DIR" ]; then
+    printf 'if [ "$1" = purge ]; then\n    rm -rf %s\nfi\n\n' "$STATE_DIR"
+  fi
+  printf 'exit 0\n'
+}
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -147,6 +401,46 @@ for triple in "${targets[@]}"; do
     done
   fi
 
+  for i in "${!x_dst[@]}"; do
+    install -d -m 0755 "${stage}$(dirname "${x_dst[$i]}")"
+    install -m "${x_mode[$i]}" "${x_src[$i]}" "${stage}${x_dst[$i]}"
+  done
+  conffiles=()
+  for i in "${!x_dst[@]}"; do
+    [ "${x_conf[$i]}" = true ] && conffiles+=("${x_dst[$i]}")
+  done
+  [ "${#conffiles[@]}" -eq 0 ] || printf '%s\n' "${conffiles[@]}" >"${stage}/DEBIAN/conffiles"
+
+  if $service; then
+    gen_postinst >"${stage}/DEBIAN/postinst"
+    gen_prerm >"${stage}/DEBIAN/prerm"
+    gen_postrm >"${stage}/DEBIAN/postrm"
+    [ -z "${fragment[preinst]:-}" ] || gen_preinst >"${stage}/DEBIAN/preinst"
+    for f in "${stage}"/DEBIAN/{preinst,postinst,prerm,postrm}; do
+      [ -f "$f" ] || continue
+      chmod 0755 "$f"
+      sh -n "$f" || err "the generated $(basename "$f") is not valid sh (check the fragment)."
+    done
+  fi
+
+  # Depends on the newest GLIBC_ symbol version the binary uses; readelf reads any
+  # architecture's ELF. A static binary has none, and a caller that names libc6 itself
+  # keeps its own constraint.
+  deps=()
+  libc_re='(^|[[:space:],|])libc6([[:space:](,|:]|$)'
+  adduser_re='(^|[[:space:],|])adduser([[:space:](,|:]|$)'
+  if [ "$LIBC_DEPENDS" = true ] && ! [[ "$DEPENDS" =~ $libc_re ]]; then
+    glibc="$(readelf --version-info "${root}/${APP}" 2>/dev/null \
+      | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)*' | sed 's/^GLIBC_//' | sort -uV | tail -n 1 || true)"
+    [ -z "$glibc" ] || deps+=("libc6 (>= ${glibc})")
+  fi
+  if [ -n "$SYSTEM_USER" ] && ! [[ "$DEPENDS" =~ $adduser_re ]]; then
+    deps+=(adduser)
+  fi
+  [ -z "${DEPENDS//[[:space:]]/}" ] || deps+=("$DEPENDS")
+  depends="$(printf '%s, ' "${deps[@]}")"
+  depends="${depends%, }"
+
   installed_size="$(du -sk --exclude=DEBIAN "$stage" | awk '{ print $1 }')"
   {
     printf 'Package: %s\n' "$PACKAGE"
@@ -154,7 +448,7 @@ for triple in "${targets[@]}"; do
     printf 'Architecture: %s\n' "$arch"
     printf 'Maintainer: %s\n' "$MAINTAINER"
     printf 'Installed-Size: %s\n' "$installed_size"
-    [ -n "$DEPENDS" ] && printf 'Depends: %s\n' "$DEPENDS"
+    [ -n "$depends" ] && printf 'Depends: %s\n' "$depends"
     printf 'Section: %s\n' "$SECTION"
     printf 'Priority: optional\n'
     [ -n "$HOMEPAGE" ] && printf 'Homepage: %s\n' "$HOMEPAGE"
