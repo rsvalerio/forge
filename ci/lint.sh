@@ -12,7 +12,7 @@ shopt -s globstar nullglob
 
 # Every shell script forge ships or runs itself.
 scripts() {
-  local s=(actions/**/*.sh ci/*.sh)
+  local s=(actions/**/*.sh ci/**/*.sh)
   [ ${#s[@]} -eq 0 ] || printf '%s\n' "${s[@]}"
 }
 

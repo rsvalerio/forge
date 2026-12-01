@@ -33,6 +33,7 @@ actions/                      # composite actions — step-level, run inside the
   app-bot-identity/           #   resolve ${APP_SLUG}[bot] and configure git
   apt-pool-push/              #   commit .debs to the apt pool in one commit, with retention
   deb-from-dist/              #   repackage cargo-dist linux-gnu tarballs into per-arch .debs
+  deb-service-smoke/          #   install, start, reload, upgrade and purge a service .deb
   move-major-tag/             #   repoint the moving major tag (v1), never across a major
   setup-ops/                  #   install a pinned, sha256-verified ops release
   setup-tools/                #   install tools at mise.toml's pins: the one install method
@@ -47,6 +48,7 @@ actions/                      # composite actions — step-level, run inside the
 ci/lint.sh                    # static checks that `ops verify` runs
 ci/fixtures/rust-ci/ops/      # the crate test-self runs rust-ci.yml against
 ci/fixtures/setup-tools/      # the caller's mise.toml test-self runs `pins: repo` against
+ci/fixtures/deb-service-smoke/ # the service package test-self runs deb-service-smoke against
 templates/                    # SECURITY, CONTRIBUTING, CODE_OF_CONDUCT, issue + PR templates
 docs/                         # foundation.md: the gate contract and shared Rust config (from ops)
 mise.toml                     # every tool version: forge's workflows, and the local gates
