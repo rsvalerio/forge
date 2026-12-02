@@ -3,6 +3,7 @@
 #
 #   plan       check the dependency list and split it into the token's owner and names
 #   configure  point git at the token for that owner, for the rest of the job
+#   clear      stop git sending it, for a workflow whose later steps push to GitHub
 #
 # plan reads REPOSITORIES (owner/name, comma- or whitespace-separated), CLIENT_ID and
 # HAS_PRIVATE_KEY ("true" when the key is set; the key itself never reaches this script)
@@ -15,6 +16,14 @@
 # global config was in force before, so nothing the job had configured is lost. A second
 # call in the same job (another owner, as a workflow fetching from two owners would make)
 # adds to the same file.
+#
+# clear reads RUNNER_TEMP only. It removes the headers and rewrites configure wrote, and
+# keeps the file and its include. A workflow that fetches private dependencies and then
+# writes to GitHub with another token (bump.yml's push, publish-deb.yml's apt-pool-push)
+# runs it in between: git sends the header of the most specific matching URL, and
+# https://github.com/OWNER/ is more specific than the https://github.com/ actions/checkout
+# configures, so for a repository under the same owner the dependencies' read-only token
+# would replace the one meant for the write, and the write would be refused.
 set -euo pipefail
 
 fail() { echo "::error::private-git-deps: $*" >&2; exit 1; }
@@ -98,8 +107,22 @@ configure() {
   echo "git fetches github.com/${OWNER}/ (https and ssh URLs) with the App token; config: $cfg"
 }
 
+clear() {
+  local cfg="${RUNNER_TEMP:?}/private-git-deps/gitconfig" key
+  if [ ! -f "$cfg" ]; then
+    echo "no private-git-deps configuration in this job; nothing to clear"
+    return 0
+  fi
+  while IFS= read -r key; do
+    git config --file "$cfg" --unset-all "$key"
+  done < <(git config --file "$cfg" --name-only \
+             --get-regexp '^(http\..+\.extraheader|url\..+\.insteadof)$' | sort -u)
+  echo "git no longer sends the private dependencies' token; config: $cfg"
+}
+
 case "${1:-}" in
   plan) plan ;;
   configure) configure ;;
-  *) echo "usage: $0 plan|configure" >&2; exit 2 ;;
+  clear) clear ;;
+  *) echo "usage: $0 plan|configure|clear" >&2; exit 2 ;;
 esac

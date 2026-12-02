@@ -2,7 +2,8 @@
 # Exercises private-git-deps.sh: plan's checks of the dependency list (one owner, owner/name
 # form, the secret and client id present), and configure's git config: the rewrite of both
 # ssh spellings, the header scoped to the owner, the include of the global config already in
-# force, a second call for another owner. Needs only git: no network, no token.
+# force, a second call for another owner; and clear, which takes the header and rewrites
+# back out and leaves the include. Needs only git: no network, no token.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -106,6 +107,32 @@ rm -rf "$work/tmp"
 printf '[user]\n\tname = Custom\n' >"$work/custom.gitconfig"
 configure valycorp "$work/custom.gitconfig"
 [ "$(g config user.name)" = Custom ] || fail "GIT_CONFIG_GLOBAL's file not included"
+
+echo "clear: no header or rewrite is left, the include is"
+configure rsvalerio "$cfg"
+# A checkout of another repository under the same owner, with its own header where
+# actions/checkout writes it (https://github.com/, in the repository's config): until
+# clear, git sends the dependencies' header there instead, which is why clear exists.
+git init -q "$work/checkout"
+git -C "$work/checkout" config http.https://github.com/.extraheader "AUTHORIZATION: basic other"
+sent() { (cd "$work/checkout" && g config --get-urlmatch http.extraheader https://github.com/rsvalerio/apt); }
+[ "$(sent)" = "$expected" ] || fail "the dependencies' header does not win before clear, so clear proves nothing"
+HOME="$home" RUNNER_TEMP="$work/tmp" "$script" clear >"$work/log" 2>&1 \
+  || fail "clear failed: $(cat "$work/log")"
+[ -z "$(header https://github.com/valycorp/event0)" ] || fail "a header survived clear"
+[ -z "$(header https://github.com/rsvalerio/apt)" ] || fail "the second owner's header survived clear"
+[ "$(url ssh://git@github.com/valycorp/event0)" = ssh://git@github.com/valycorp/event0 ] \
+  || fail "a rewrite survived clear"
+grep -qF "$(printf 'x-access-token:%s' "$token" | base64 | tr -d '\n')" "$cfg" \
+  && fail "the encoded token is still in the config file"
+[ "$(g config user.name)" = Custom ] || fail "clear dropped the include"
+[ "$(sent)" = "AUTHORIZATION: basic other" ] || fail "the checkout's header is not what git sends after clear"
+HOME="$home" RUNNER_TEMP="$work/tmp" "$script" clear >"$work/log" 2>&1 \
+  || fail "a second clear failed: $(cat "$work/log")"
+
+echo "clear: a job that never configured has nothing to clear"
+HOME="$home" RUNNER_TEMP="$work/nothing" "$script" clear >"$work/log" 2>&1 \
+  || fail "clear without a configuration failed: $(cat "$work/log")"
 
 echo "configure: refuses a missing token"
 status=0
