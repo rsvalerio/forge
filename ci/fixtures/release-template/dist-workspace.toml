@@ -1,0 +1,18 @@
+# The dist configuration templates/.github/workflows/release.yml is generated from: in a
+# fresh `cargo new` crate with a `repository` URL and this file, `dist generate --mode=ci`
+# (dist 0.34.0) writes the template minus its `# forge` edits. docs/consuming.md ("When
+# dist is upgraded") uses it to refresh the template.
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+ci = "github"
+installers = ["shell"]
+targets = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
+install-path = "CARGO_HOME"
+hosting = "github"
+unix-archive = ".tar.gz"
+install-updater = false
+publish-jobs = ["./publish-homebrew", "./publish-deb-dist", "./publish-ghcr"]
+dispatch-releases = true
