@@ -151,9 +151,22 @@ on:
         type: string
         required: false
         default: ubuntu-latest
+      private-git-deps:
+        description: >-
+          Private GitHub repositories the workspace fetches as git dependencies, as
+          owner/name, comma- or whitespace-separated, all under one owner, as rust-ci's
+          input of the same name. The cog hooks' `cargo set-version` loads the workspace
+          metadata, which fetches every git dependency; with this set it fetches them with
+          a contents-read App token scoped to exactly these, minted from GH_APP_PRIVATE_KEY.
+          Empty (the default) changes nothing.
+        type: string
+        required: false
+        default: ""
     secrets:
       GH_APP_PRIVATE_KEY:
-        description: Private key of the GitHub App used to mint the bump token.
+        description: >-
+          Private key of the GitHub App used to mint the bump token, and the token for
+          `private-git-deps` when that is set.
         required: true
     outputs:
       version:
@@ -218,6 +231,19 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           app-slug: ${{ steps.app-token.outputs.app-slug }}
 
+      # Private git dependencies: rust-ci's action (docs/consuming.md, "Private git
+      # dependencies"), loaded from the forge checkout above, which git already ignores.
+      # Before every step that runs cargo or mise; the cog hooks' `cargo set-version` is the
+      # one that fetches. It mints its own read-only token for the dependencies, separate
+      # from the bump token, and the step after the bump stops git sending it.
+      - name: Credentials for private git dependencies
+        if: inputs.private-git-deps != ''
+        uses: ./.forge/actions/private-git-deps
+        with:
+          repositories: ${{ inputs.private-git-deps }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          client-id: ${{ inputs.app-client-id || vars.GH_APP_CLIENT_ID }}
+
       # Before setup-tools: its `cargo:` installs and the caller's cog hooks both call cargo.
       # `cache: false` and `build-warnings: ""` for the reasons in rust-ci.yml's header.
       - name: Install Rust ${{ inputs.rust-toolchain }}
@@ -274,6 +300,14 @@ jobs:
         with:
           skip-ci: ${{ inputs.skip-ci }}
           working-directory: ${{ inputs.working-directory }}
+
+      # Nothing after the bump fetches a dependency, and the unsigned push below is a git
+      # push to this repository: under the dependencies' owner, git would send their
+      # read-only token (scoped to https://github.com/OWNER/, more specific than any other
+      # credential) instead of the bump token, and the push would be refused.
+      - name: Stop sending the dependencies' token
+        if: inputs.private-git-deps != ''
+        run: '"$GITHUB_WORKSPACE/.forge/actions/private-git-deps/private-git-deps.sh" clear'
 
       # Replay the local bump commit through GraphQL so GitHub builds — and signs — the
       # commit object. Author comes from the App token; committer is GitHub itself. The
@@ -507,7 +541,8 @@ jobs:
             printf    ' See [consuming.md](%s).\n' "$DOCS"
             printf -- '- **`Run cog bump --auto`** — a cog `pre_bump_hooks` command (such as'
             printf    ' `cargo set-version`) failed, so nothing was bumped; its output is in'
-            printf    ' the step log.\n'
+            printf    ' the step log. A git dependency on a private repository that it could'
+            printf    ' not fetch goes in `private-git-deps`.\n'
             printf -- '- **`Verify cog.toml is compatible with signed mode`** — `cog.toml`'
             printf    ' still has `git push` post_bump_hooks; remove them, or pass'
             printf    ' `signed: false`.\n'

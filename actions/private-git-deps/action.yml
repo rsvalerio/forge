@@ -23,6 +23,11 @@ description: >-
 # One owner per call: an installation token covers the repositories of one owner. A list
 # spanning two owners fails, naming the constraint. A job that needs two owners calls this
 # action once per owner; the second call adds to the first's config.
+#
+# Undoing it: `private-git-deps.sh clear` takes the header and rewrites back out. A job that
+# later writes to GitHub with another token under the same owner must run it first, because
+# git sends the most specific URL's header, and https://github.com/OWNER/ beats the
+# https://github.com/ that actions/checkout configures. bump.yml and publish-deb.yml do.
 
 inputs:
   repositories:

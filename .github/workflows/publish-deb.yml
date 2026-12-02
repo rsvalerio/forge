@@ -79,8 +79,21 @@ on:
         type: string
         required: false
         default: ubuntu-22.04
+      private-git-deps:
+        description: >-
+          Private GitHub repositories the workspace fetches as git dependencies, as
+          owner/name, comma- or whitespace-separated, all under one owner, as rust-ci's
+          input of the same name. `build-command` then fetches them with a contents-read
+          App token scoped to exactly these, minted from GH_APP_PRIVATE_KEY. Empty (the
+          default) changes nothing.
+        type: string
+        required: false
+        default: ""
     secrets:
       GH_APP_PRIVATE_KEY:
+        description: >-
+          Private key of the GitHub App that mints the apt-scoped token, and the token for
+          `private-git-deps` when that is set.
         required: true
 
 permissions:
@@ -106,6 +119,21 @@ jobs:
           path: .forge
           persist-credentials: false
 
+      # Private git dependencies: rust-ci's action (docs/consuming.md, "Private git
+      # dependencies"), loaded from the forge checkout above, before `build-command`
+      # compiles. forge is hidden from git first, so a build that stamps a dirty-tree
+      # marker or scans the tree sees no change.
+      - name: Keep forge out of the caller's tree
+        if: inputs.private-git-deps != ''
+        run: echo '/.forge/' >>.git/info/exclude
+      - name: Credentials for private git dependencies
+        if: inputs.private-git-deps != ''
+        uses: ./.forge/actions/private-git-deps
+        with:
+          repositories: ${{ inputs.private-git-deps }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          client-id: ${{ inputs.app-client-id || vars.GH_APP_CLIENT_ID }}
+
       - name: Build .deb
         working-directory: ${{ inputs.working-directory }}
         run: ${{ inputs.build-command }}
@@ -121,6 +149,14 @@ jobs:
             exit 1
           fi
           echo "path=$deb" >>"$GITHUB_OUTPUT"
+
+      # apt-pool-push checks out and pushes to the apt repository with its own token. Under
+      # the dependencies' owner (rsvalerio/apt and rsvalerio/... alike), git would send the
+      # dependencies' read-only token instead, scoped to https://github.com/OWNER/ and so
+      # more specific than the checkout's, and the push would be refused.
+      - name: Stop sending the dependencies' token
+        if: inputs.private-git-deps != ''
+        run: '"$GITHUB_WORKSPACE/.forge/actions/private-git-deps/private-git-deps.sh" clear'
 
       # No `keep-versions` here, so apt-pool-push's default of 0 applies and every version
       # stays in the pool. publish-deb-dist defaults to 3; see docs/consuming.md,

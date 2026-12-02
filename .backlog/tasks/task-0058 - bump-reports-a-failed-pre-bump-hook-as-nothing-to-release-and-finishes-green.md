@@ -1,10 +1,10 @@
 ---
 id: TASK-0058
 title: 'bump reports a failed pre-bump hook as nothing to release and finishes green'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-01 19:00'
-updated_date: '2026-12-01 19:29'
+updated_date: '2026-12-02 21:48'
 labels:
   - ci
   - bump
@@ -31,12 +31,18 @@ ordinal: 1000
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 A failing pre-bump hook fails the job and opens or updates the bump-failure issue
-- [ ] #2 A run with no releasable commits still ends green with bumped=false
-- [ ] #3 test-self covers both: a fixture whose pre-bump hook exits 1, and one with nothing to release
+- [x] #2 A run with no releasable commits still ends green with bumped=false
+- [x] #3 test-self covers both: a fixture whose pre-bump hook exits 1, and one with nothing to release
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 bump branch worktree-agent-a6c58cd7714c58e35, commit 6016516 (new actions/cog-bump with dry-run first). Local ops verify/qa green; unverified in CI. Integrated on integrate/todo-batch.
+
+Merged in #41 (1d570ce). Checked criteria passed in CI; unchecked ones are still open.
+
+Open: #1 the failing hook fails the cog step (covered in ops qa), but the notify job opening the issue has not run on a real failing bump.
+
 <!-- SECTION:NOTES:END -->

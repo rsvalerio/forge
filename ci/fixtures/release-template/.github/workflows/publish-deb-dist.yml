@@ -1,0 +1,23 @@
+# The local wrapper docs/consuming.md gives for publish-deb-dist. `ci/lint.sh release-template`
+# lints templates/.github/workflows/release.yml against these wrappers, as a consumer has them.
+name: Publish .deb
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+    secrets:
+      GH_APP_PRIVATE_KEY:
+        required: true
+
+jobs:
+  deb:
+    uses: rsvalerio/forge/.github/workflows/publish-deb-dist.yml@v1
+    with:
+      plan: ${{ inputs.plan }}
+      description: Batteries-included task runner
+      maintainer: Rodrigo Valeri <rsvalerio@users.noreply.github.com>
+      homepage: https://github.com/rsvalerio/ops
+    secrets:
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}

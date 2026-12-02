@@ -1,10 +1,10 @@
 ---
 id: TASK-0061
 title: 'bump''s owner input defaults to rsvalerio, which breaks every repo another owner holds'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-01 19:00'
-updated_date: '2026-12-01 19:29'
+updated_date: '2026-12-02 21:48'
 labels:
   - ci
   - bump
@@ -29,12 +29,18 @@ ordinal: 1000
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 A caller outside rsvalerio needs no owner input to bump
-- [ ] #2 rsvalerio callers behave as before
-- [ ] #3 docs/consuming.md updated
+- [x] #2 rsvalerio callers behave as before
+- [x] #3 docs/consuming.md updated
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 bump branch worktree-agent-a6c58cd7714c58e35, commit 174258b (owner defaults to github.repository_owner; publish-deb-dist keeps rsvalerio for apt). Unverified in CI.
+
+Merged in #41 (1d570ce). Checked criteria passed in CI; unchecked ones are still open.
+
+Open: #1 no bump from a non-rsvalerio caller has run without the owner input yet (valycheck can drop its owner line after the next v1 release).
+
 <!-- SECTION:NOTES:END -->

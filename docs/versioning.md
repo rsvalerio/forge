@@ -31,8 +31,8 @@ with:
 
 The reusable workflows check forge out at `forge-ref` to load their composite actions
 (see below), and that input **defaults to `v1`**. Pinning only the `uses:` ref leaves
-`mint-app-token`, `app-bot-identity`, `signed-commit`, `move-major-tag`, `cog-bump` and
-`setup-tools` floating on `v1` — and with `setup-tools`, the tool versions in forge's `mise.toml`
+`mint-app-token`, `app-bot-identity`, `signed-commit`, `move-major-tag`, `cog-bump`,
+`private-git-deps` and `setup-tools` floating on `v1` — and with `setup-tools`, the tool versions in forge's `mise.toml`
 too. That is exactly what happened in `ops`: it pinned `@v0.2.0` for weeks
 while running v0.1.2's actions, including on the job that receives `GH_APP_PRIVATE_KEY`.
 Set both refs, or neither. `rust-ci` loads nothing from forge unless it is given

@@ -1,10 +1,10 @@
 ---
 id: TASK-0062
 title: 'Service-package mode for deb-from-dist and publish-deb-dist'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-01 19:00'
-updated_date: '2026-12-01 19:29'
+updated_date: '2026-12-02 21:48'
 labels:
   - ci
   - deb
@@ -30,14 +30,20 @@ valycheck also computes `Depends: libc6 (>= <newest GLIBC_ symbol>)` with readel
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 deb-from-dist accepts a unit file, /etc files marked as conffiles with owner, group and mode, a system user and a state dir, and generates the maintainer scripts
-- [ ] #2 Optional custom maintainer-script fragments are supported
-- [ ] #3 libc6 Depends is derived from the binary's GLIBC_ symbols
+- [x] #1 deb-from-dist accepts a unit file, /etc files marked as conffiles with owner, group and mode, a system user and a state dir, and generates the maintainer scripts
+- [x] #2 Optional custom maintainer-script fragments are supported
+- [x] #3 libc6 Depends is derived from the binary's GLIBC_ symbols
 - [ ] #4 valycheck can drop publish-deb.yml and build.sh and keep only its unit and config files
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 branch worktree-agent-a929f051c0329a285, commits 2a1b894, 13801d6. AC1-3 implemented with local test-deb-from-dist; AC4 documented migration for valycheck (not applied). libc-depends defaults true (changes existing control files). Unverified in CI.
+
+Merged in #41 (1d570ce). Checked criteria passed in CI; unchecked ones are still open.
+
+Open: #4 needs valycheck to migrate to the service mode after the next v1 release.
+
 <!-- SECTION:NOTES:END -->

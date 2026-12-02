@@ -1,0 +1,20 @@
+# The local wrapper docs/consuming.md gives for publish-homebrew. `ci/lint.sh release-template`
+# lints templates/.github/workflows/release.yml against these wrappers, as a consumer has them.
+name: Publish homebrew formula
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+    secrets:
+      GH_APP_PRIVATE_KEY:
+        required: true
+
+jobs:
+  homebrew:
+    uses: rsvalerio/forge/.github/workflows/publish-homebrew.yml@v1
+    with:
+      plan: ${{ inputs.plan }}
+    secrets:
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
