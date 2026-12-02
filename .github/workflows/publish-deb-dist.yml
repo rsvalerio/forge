@@ -62,6 +62,63 @@ on:
         type: string
         required: false
         default: ""
+      libc-depends:
+        description: Add `libc6 (>= X)` to Depends from the binary's newest GLIBC_ symbol.
+        type: boolean
+        required: false
+        default: true
+      # Service mode, passed through to deb-from-dist (see its action.yml and
+      # docs/consuming.md, "Service packages"). Paths are relative to the caller's
+      # repository, which is checked out at the released commit when any of them is set.
+      systemd-units:
+        description: systemd unit files to install, enable on install and restart on upgrade.
+        type: string
+        required: false
+        default: ""
+      conffiles:
+        description: /etc files, one per line as `<source> <destination> [<mode>] [<user>:<group>]`.
+        type: string
+        required: false
+        default: ""
+      files:
+        description: Other files to package, outside /etc, in the `conffiles` line format.
+        type: string
+        required: false
+        default: ""
+      system-user:
+        description: Static system user (and group) that postinst creates.
+        type: string
+        required: false
+        default: ""
+      state-dir:
+        description: State directory postinst creates for `system-user` and purge deletes.
+        type: string
+        required: false
+        default: ""
+      state-dir-mode:
+        type: string
+        required: false
+        default: "0750"
+      preinst-fragment:
+        description: Path to a sh fragment that becomes the preinst.
+        type: string
+        required: false
+        default: ""
+      postinst-fragment:
+        description: Path to a sh fragment run inside the generated postinst.
+        type: string
+        required: false
+        default: ""
+      prerm-fragment:
+        description: Path to a sh fragment run inside the generated prerm.
+        type: string
+        required: false
+        default: ""
+      postrm-fragment:
+        description: Path to a sh fragment run inside the generated postrm.
+        type: string
+        required: false
+        default: ""
       apt-repository:
         description: >-
           APT repository to publish into, as `owner/name`. Overridable so the testbed can
@@ -87,7 +144,11 @@ on:
         required: false
         default: false
       owner:
-        description: Owner of the apt repository, used for App token scoping.
+        description: >-
+          Owner of the apt repository (`apt-repository`), used for App token scoping. Not
+          the caller's owner, so unlike bump's `owner` it does not fall back to
+          `github.repository_owner`: a caller under another owner still publishes into
+          `rsvalerio/apt`. Change it together with `apt-repository`.
         type: string
         required: false
         default: rsvalerio
@@ -158,6 +219,15 @@ jobs:
             echo "version=$(jq -r .app_version <<<"$release")"
           } >>"$GITHUB_OUTPUT"
 
+      # Service mode packages files from the caller's repository (the unit, /etc files,
+      # fragments), at the commit being released. Before the forge checkout: a checkout
+      # into the workspace root would clean .forge away.
+      - name: Check out the packaging files
+        if: ${{ inputs.systemd-units != '' || inputs.conffiles != '' || inputs.files != '' || inputs.preinst-fragment != '' || inputs.postinst-fragment != '' || inputs.prerm-fragment != '' || inputs.postrm-fragment != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       # The one way a reusable workflow reaches forge's composite actions; the same step
       # in every such workflow. Why it is a checkout and not a `uses:`, and why it cannot
       # be factored out: docs/versioning.md.
@@ -194,6 +264,17 @@ jobs:
           install-path: ${{ inputs.install-path }}
           include-docs: ${{ inputs.include-docs }}
           targets: ${{ inputs.targets }}
+          libc-depends: ${{ inputs.libc-depends }}
+          systemd-units: ${{ inputs.systemd-units }}
+          conffiles: ${{ inputs.conffiles }}
+          files: ${{ inputs.files }}
+          system-user: ${{ inputs.system-user }}
+          state-dir: ${{ inputs.state-dir }}
+          state-dir-mode: ${{ inputs.state-dir-mode }}
+          preinst-fragment: ${{ inputs.preinst-fragment }}
+          postinst-fragment: ${{ inputs.postinst-fragment }}
+          prerm-fragment: ${{ inputs.prerm-fragment }}
+          postrm-fragment: ${{ inputs.postrm-fragment }}
 
       # Before the push, so the packages can be inspected under dry-run and survive a
       # failed push. Not named artifacts-*: `announce` would attach it to the release.

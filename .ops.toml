@@ -78,6 +78,30 @@ program = "actions/setup-tools/setup-tools.test.sh"
 help = "setup-tools' pin resolution: forge's pins, the repository's, and the fall back"
 category = "Code Quality"
 
+# bump's cog step tells "nothing to release" from a failure (a pre_bump_hook that exits 1)
+# before it bumps; both cases run here against throwaway repositories with the real
+# cocogitto at mise.toml's pin, since bump.yml itself cannot run without an App token.
+[commands.test-cog-bump]
+program = "actions/cog-bump/cog-bump.test.sh"
+help = "bump's cog step: nothing to release, a failing pre_bump_hook, a release"
+category = "Code Quality"
+
+# Service mode writes maintainer scripts that run as root on every install, and the
+# libc6 Depends decides where a package installs, so both are tested against a local
+# stand-in for a dist release; the scripts run against stubs. The real dpkg run is
+# test-self's deb-from-dist job.
+[commands.test-deb-from-dist]
+program = "actions/deb-from-dist/deb-from-dist.test.sh"
+help = "deb-from-dist: plain and service packages, libc6 Depends, generated maintainer scripts"
+category = "Code Quality"
+
+# private-git-deps decides which token rust-ci mints and where git sends it: the owner
+# check and the URL rewrites and header scoping are tested against git alone, no token.
+[commands.test-private-git-deps]
+program = "actions/private-git-deps/private-git-deps.test.sh"
+help = "private-git-deps: the one-owner check, the ssh rewrites, the header scoped to the owner"
+category = "Code Quality"
+
 [commands.verify]
 commands = [
   "actionlint",
@@ -96,6 +120,9 @@ commands = [
   "test-pool-update",
   "test-move-major-tag",
   "test-setup-tools",
+  "test-cog-bump",
+  "test-deb-from-dist",
+  "test-private-git-deps",
 ]
 fail_fast = false
 help = "forge's full gate: every local shell test (test-self's `ops qa` check runs this)"

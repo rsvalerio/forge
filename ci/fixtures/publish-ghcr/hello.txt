@@ -1,0 +1,1 @@
+forge test-self: publish-ghcr fixture, never pushed.

@@ -79,8 +79,9 @@ What the default gates hold a repo to:
   cargo command, local and CI, builds against the committed `Cargo.lock`. rust-ci sets
   nothing a local run does not, so it is never on in CI alone.
 
-`target/` is cached with `Swatinem/rust-cache`. rust-ci loads nothing from forge, so it
-has no `forge-ref`: the `uses:` ref is the whole pin.
+`target/` is cached with `Swatinem/rust-cache`. rust-ci loads nothing from forge unless
+you list private git dependencies (below), so for most callers the `uses:` ref is the
+whole pin; with them, `forge-ref` picks the ref `actions/private-git-deps` is loaded from.
 
 ### Moving off the cargo engine
 
@@ -114,6 +115,80 @@ unless `clippy.toml`'s `msrv` equals it, installs exactly that toolchain and run
 `incompatible_msrv` cannot, such as language features newer than the floor. Off by
 default, because a repo without both keys would fail it.
 
+### Private git dependencies
+
+A workspace whose `Cargo.toml` has a git dependency on a private repository lists those
+repositories in `private-git-deps` and passes the App key:
+
+```yaml
+jobs:
+  rust:
+    uses: rsvalerio/forge/.github/workflows/rust-ci.yml@v1
+    with:
+      private-git-deps: valycorp/event0, valycorp/dbsec
+    secrets:
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+```
+
+- **`private-git-deps`**: the repositories, as `owner/name`, comma- or
+  whitespace-separated. Every job (`verify`, `qa`, `msrv`) runs
+  [`actions/private-git-deps`](../actions/private-git-deps/action.yml) right after
+  checkout. Empty, the default, changes nothing: no forge checkout, no token, no secret
+  needed.
+- **`GH_APP_PRIVATE_KEY`** (secret) and **`app-client-id`** (input, defaulting to the
+  caller's `vars.GH_APP_CLIENT_ID`): the GitHub App the token is minted from. Missing
+  either fails the job with a message saying which. Dependabot and fork pull requests
+  receive no repository secrets, so their runs fail at that step: give Dependabot the key
+  as a Dependabot secret if its PRs must build.
+- **The App** must be installed on the dependencies' owner with **Contents: read** on
+  each listed repository (repository metadata comes with it). The token is minted with
+  `repositories:` limited to exactly the list and `permission-contents: read`, whatever
+  else the installation is granted, and is revoked when the job ends.
+- **One owner.** An installation token covers one owner's repositories, so every listed
+  repository must share an owner; a list spanning two fails, naming this constraint.
+  Workflows that call the action directly can call it once per owner.
+- **Both URL forms work**, with or without `net.git-fetch-with-cli` in your
+  `.cargo/config.toml`: `ssh://git@github.com/OWNER/...` (and the scp-like
+  `git@github.com:OWNER/...` a submodule may use) is rewritten to
+  `https://github.com/OWNER/...`, and `CARGO_NET_GIT_FETCH_WITH_CLI=true`, which overrides
+  the config file, makes cargo fetch through git so the rewrite and the token apply.
+  `Cargo.lock` keeps the URL your `Cargo.toml` wrote, so laptops fetching over ssh and CI
+  share one lockfile. Write the owner as it appears in `Cargo.toml`: git matches the
+  rewrite case-sensitively.
+- **Where the token lives.** In a git config file under `RUNNER_TEMP`, which
+  `GIT_CONFIG_GLOBAL` points at for the rest of the job, as an `Authorization` header
+  sent only to `https://github.com/OWNER/`. Not `~/.gitconfig` (a self-hosted runner
+  keeps it), not the workspace (trivy scans it, artifact steps upload it), not a URL
+  (git and cargo echo URLs in errors). The runner empties `RUNNER_TEMP` when the job
+  ends, and the header is masked in logs.
+- **What is cached.** `Swatinem/rust-cache` saves `~/.cargo/git` and `target/`, so the
+  private dependencies' sources and build output are in your repository's Actions cache.
+  Neither holds the token. The cache is scoped to your repository and readable by every
+  workflow run in it, including pull requests from forks of a public repository, which
+  restore the base branch's caches. A public repository with private dependencies
+  therefore exposes their source to any fork PR's code; keep such a repository private.
+- **Why an App token, not a deploy key.** A deploy key reads one repository, so every
+  dependency would be another secret and another ssh host alias in every consumer. One App
+  installation covers all of an owner's dependencies, its tokens expire in an hour and are
+  revoked at job end, and forge's other workflows already mint App tokens. Deploy keys
+  are not supported.
+- **`forge-ref`** (default `v1`) is the forge ref the action is loaded from, checked out
+  sparsely into `.forge/` and hidden from git. Pin it with the `uses:` ref if you
+  SHA-pin ([versioning.md](versioning.md#sha-pinning-takes-two-refs-not-one)).
+
+Another workflow that runs cargo can use the action directly, after its checkout:
+
+```yaml
+      - uses: rsvalerio/forge/actions/private-git-deps@v1
+        with:
+          repositories: valycorp/event0, valycorp/dbsec
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.GH_APP_CLIENT_ID }}
+```
+
+It copies `mint-app-token` from beside itself into `.private-git-deps/` in the workspace
+(hidden from git), as `apt-pool-push` does, so both run at the same ref.
+
 ---
 
 ## bump
@@ -140,6 +215,12 @@ jobs:
 
 Note the explicit `secrets:` block rather than `secrets: inherit` — inherit passes
 everything the caller holds, and this workflow needs exactly one secret (PLAN.md §9.3).
+
+No `owner` either, whoever owns the repository: the App token is scoped to the caller's
+own owner (`github.repository_owner`) unless `owner` says otherwise. It used to default
+to `rsvalerio`, so a repository under another owner (`valycorp/...`) had to pass
+`owner: ${{ github.repository_owner }}` or get a 404 from the token mint that read like a
+credentials problem. That line can go; for repositories `rsvalerio` owns nothing changes.
 
 ### Prerequisites
 
@@ -260,6 +341,12 @@ that same issue rather than opening another, and the next successful bump closes
 It finds that issue again by a hidden marker it writes into the body, keyed on the branch,
 not by the label alone. So bumping two branches gives each its own issue, and an issue you
 label by hand is never closed or commented on by the workflow.
+
+"Nothing to release" is decided before bumping, by `cog bump --auto --dry-run`, and is
+the only quiet outcome: when there is something to release, the bump itself must then
+succeed. So a `pre_bump_hooks` command that fails (`cargo set-version`, say) fails the
+job and lands in this issue. It used to leave HEAD in place, read as "nothing to
+release", and finish green.
 
 This needs the App to hold **Issues: Write**. Without that grant the notify job fails with
 an explanation; the bump itself is never failed over a notification, so the close-on-
@@ -404,9 +491,28 @@ A self-hosted runner still has to provide what that install uses:
 `rust-toolchain: ""` skips the toolchain install, for a runner that already puts `cargo`
 on the job's `PATH`, or a consumer whose `install-tools` and cog hooks need no Rust.
 
+### A rustc wrapper in your cargo config (`sccache`)
+
+The cog step runs with `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER` set to the empty
+string, which overrides `build.rustc-wrapper` (and `rustc-workspace-wrapper`) in your
+`.cargo/config.toml` and turns the wrapper off. The bump builds nothing, but
+`cargo set-version` runs `cargo metadata`, which probes rustc through the wrapper, and the
+bump runner has no sccache: before this the hook failed with
+``could not execute process `sccache .../rustc -vV` ``. Drop any workaround of your own,
+such as `env RUSTC_WRAPPER= cargo set-version {{version}}` in `cog.toml`; the plain
+`cargo set-version {{version}}` works.
+
+[publish-crates](#publish-crates) does the same for `cargo publish`. rust-ci runs your
+own `mise.toml` environment, so a wrapper it sets up there is yours to provide.
+[publish-deb](#publish-deb)'s `build-command` is yours too and runs as written: if it
+calls cargo under a config that names a wrapper, empty `RUSTC_WRAPPER` in the command.
+
 ### What changes for the consumer
 
 - Bump commits become **Verified** — authored by `my-cloud-ci[bot]`, signed by GitHub.
+- Every Markdown file the bump commit touches ends with exactly one newline. cog creates
+  the first `CHANGELOG.md` with none, which failed `end-of-file-fixer` on every pull
+  request after a repository's first release.
 - Bump commits carry `[skip ci]`, so they no longer re-trigger the full CI + Bump cycle
   (TASK-1659). The `skip_ci` value in `cog.toml` was always defined but never applied,
   because it only takes effect when `cog bump` is passed `--skip-ci`.
@@ -493,7 +599,8 @@ the apt pool. `publish-deb` and `publish-deb-dist` both end with it.
 - **`dry-run: true`** still mints the token and checks out the apt repository, stages the
   files and prints `git diff --cached --stat`, then stops before committing.
 - `apt-repository` (default `rsvalerio/apt`) and `pool-path` (default `pool`) are the
-  target override from design rule 1; `owner` sets the App token's owner.
+  target override from design rule 1; `owner` sets the App token's owner, which is the apt
+  repository's (`rsvalerio`), not the caller's.
 - The token is minted with `mint-app-token`, scoped to the apt repository alone, and the
   commit is authored by the App bot via `app-bot-identity`.
 - Outputs: `changed` (the pool differed from what was staged) and `pushed` (a commit was
@@ -576,8 +683,165 @@ Rust toolchain. Most consumers reach it through
   (`include-docs: false` skips them). `description`, `maintainer`, `section` (default
   `utils`), `depends` and `homepage` fill the control file. The first line of
   `description` is the synopsis, and any further lines become the extended description.
+- **libc6.** `Depends` gets `libc6 (>= X)`, X being the newest `GLIBC_` symbol version
+  the binary uses, read with `readelf` for each architecture, so the package refuses to
+  install where the binary could not run. A binary with no `GLIBC_` symbols gets none, a
+  `depends` that already names `libc6` is kept as written, and `libc-depends: false`
+  turns it off.
 - **Outputs.** `debs` holds the built files' absolute paths, one per line, which is exactly
   what `apt-pool-push`'s `debs` takes. `version` is the package version.
+
+### Service packages
+
+A daemon needs more than its binary: a systemd unit, a system user, a state directory,
+settings under `/etc` that upgrades must not overwrite, and maintainer scripts that tie
+them together. Service mode builds all of that from a few inputs, in place of a
+hand-written `packaging/deb/build.sh`. With none of these inputs set, the package is the
+binary and docs alone, with no maintainer scripts, as before.
+
+| Input | What it does |
+| --- | --- |
+| `systemd-units` | Unit files, one path per line, installed into `/usr/lib/systemd/system` (0644). |
+| `conffiles` | Files under `/etc`, listed in `DEBIAN/conffiles` so local edits survive upgrades. |
+| `files` | Any other file outside `/etc`, such as an example config under `/usr/share/doc`. |
+| `system-user` | A static system user and same-named group, created by postinst. Adds `adduser` to `Depends`. |
+| `state-dir` | Created by postinst, owned by `system-user`, mode `state-dir-mode` (default `0750`); deleted on purge. |
+| `preinst-fragment`, `postinst-fragment`, `prerm-fragment`, `postrm-fragment` | Your own sh, run inside the generated script. |
+
+`conffiles` and `files` take one file per line:
+
+```
+<source> <destination> [<mode>] [<user>:<group>]
+```
+
+The mode defaults to `0644` and the owner to `root:root`. A destination ending in `/`
+keeps the source's file name. Blank lines and `#` comments are skipped, and paths cannot
+contain spaces. A file under `/etc` must go in `conffiles`, not `files`. Source paths
+are relative to `source-dir`, which defaults to the workspace (your checkout).
+
+The package is built with `dpkg-deb --root-owner-group`, so every file is shipped as
+root. For a non-root owner, such as a config that holds secrets and must be readable by the
+service but nobody else (`0640 root:<system-user>`), postinst runs `chown` and `chmod`
+on every configure. It does so on every configure because an upgrade that keeps a
+locally edited conffile also keeps that file's old ownership and mode.
+
+What the generated maintainer scripts do:
+
+- **postinst** (`configure`): creates `system-user` with
+  `adduser --system --group --no-create-home` if it is missing (its home is `state-dir`),
+  creates `state-dir`, and applies the ownership above. Then it runs the
+  `postinst-fragment`. On systemd hosts it runs `daemon-reload` and `enable` for every
+  unit, but does not `start` it, so a fresh install waits for the admin to review
+  `/etc`. On an upgrade it runs `try-restart`, which restarts only units that were
+  running. Template units (`name@.service`) are installed but not enabled.
+- **prerm**: runs the `prerm-fragment`. On `remove`, it then stops and disables the
+  units. An upgrade leaves them running for the new postinst to restart.
+- **postrm**: runs `daemon-reload` on `remove` and `purge`, then the
+  `postrm-fragment`. On `purge` it deletes `state-dir`. The user stays, as Debian
+  policy asks, so files it owned elsewhere do not pass to whoever gets its uid next.
+- **preinst**: generated only from a `preinst-fragment`.
+
+Fragments are inlined under `set -e`, with the maintainer script's arguments in `$@`.
+A fragment that calls `exit` skips the generated steps after it. Each generated script
+is checked with `sh -n` before the package is built.
+
+```yaml
+      - id: deb
+        uses: rsvalerio/forge/actions/deb-from-dist@v1
+        with:
+          artifacts-dir: ${{ runner.temp }}/dist-artifacts
+          version: ${{ steps.plan.outputs.version }}
+          app: valycheck
+          section: net
+          depends: ca-certificates
+          description: Self-hosted uptime monitor
+          maintainer: Rodrigo Valeri <rsvalerio@users.noreply.github.com>
+          systemd-units: packaging/deb/valycheck.service
+          conffiles: |
+            packaging/deb/valycheck.env  /etc/valycheck/ 0640
+            packaging/deb/valycheck.toml /etc/valycheck/ 0640 root:valycheck
+          files: examples/valycheck.toml /usr/share/doc/valycheck/valycheck.toml.example
+          system-user: valycheck
+          state-dir: /var/lib/valycheck
+```
+
+---
+
+## deb-service-smoke
+
+A composite action that takes a service `.deb` through what apt does to it on a user's
+machine, on a runner that runs systemd (GitHub-hosted Ubuntu runners do; containers do
+not). It comes from valycheck's CI, where it caught three packaging bugs before the first
+release. It runs as a step after the package is built, so the job keeps its own build
+steps and adds only what is specific to the application.
+
+```yaml
+      # valycheck's deb job: build the .deb, then
+      - uses: rsvalerio/forge/actions/deb-service-smoke@v1
+        with:
+          deb: ${{ env.DEB }}
+          user: valycheck
+          paths: |
+            /etc/valycheck/valycheck.toml root:valycheck 640
+            /etc/valycheck/valycheck.env  root:root 640
+            /var/lib/valycheck            valycheck:valycheck 750
+          health-url: http://127.0.0.1:3001/healthz
+          # Unprivileged ICMP off, so the ping monitor needs the unit's CAP_NET_RAW.
+          setup: |
+            sudo sysctl -w net.ipv4.ping_group_range="1 0"
+            sudo tee /etc/valycheck/valycheck.toml >/dev/null <<'EOF'
+            [[monitor]]
+            name = "loopback-ping"
+            interval = "10s"
+            check = { ping = { host = "127.0.0.1" } }
+
+            [[monitor]]
+            name = "loopback-tcp"
+            interval = "10s"
+            check = { tcp = { host = "127.0.0.1", port = 3001 } }
+            EOF
+            sudo -u valycheck valycheck --check-config --config /etc/valycheck/valycheck.toml
+          checks: |
+            up() { curl -fsS http://127.0.0.1:3001/metrics/monitors | grep -Eq "^valycheck_monitor_up\{[^}]*\"$1\"[^}]*\} 1"; }
+            for _ in $(seq 1 60); do
+              if up loopback-ping && up loopback-tcp; then break; fi
+              sleep 1
+            done
+            up loopback-ping
+            up loopback-tcp
+          kept-on-upgrade: /var/lib/valycheck/valycheck.db
+          purged-paths: /var/lib/valycheck
+```
+
+In order, failing the step at the first check that does not hold:
+
+1. **Install.** `apt-get install` of `deb`, which must be a fresh install (the package
+   not already installed). Then: `user` exists with a system uid (below 1000); every
+   `paths` line, `<path> <owner>:<group> <mode>`, matches `stat` (checked as root, so
+   paths under a 0750 directory work); `systemd-analyze verify` accepts the unit file
+   (`verify-unit: false` skips it); and the unit is enabled but not running
+   (`enabled-on-install`, `started-on-install` flip either expectation).
+2. **Start.** The `setup` commands, then `systemctl start`. The unit must be active and
+   `health-url` must answer `curl -f` within `health-timeout` seconds (default 60); a
+   unit that fails meanwhile fails the step at once. Then the `checks` commands.
+3. **Reload.** `systemctl reload`, then healthy again. `reload: false` for a unit with
+   no `ExecReload`.
+4. **Upgrade.** `upgrade-deb` installed over the running service (its version must be
+   what dpkg reports afterwards), or `deb` again with `--reinstall` when none is given.
+   The unit must be healthy again, `paths` still match (a postinst that resets a mode
+   fails here), and every `kept-on-upgrade` path must still exist. `upgrade: false`
+   skips this.
+5. **Purge.** `apt-get purge`. The package must be gone from dpkg, the unit stopped, its
+   unit file removed, and every `purged-paths` entry gone. `purge: false` leaves the
+   package installed for later steps.
+
+`setup` and `checks` are bash scripts, run as the runner user under `set -euo
+pipefail` (`sudo` is passwordless on hosted runners), with `DEB`, `PACKAGE`, `UNIT`
+and `HEALTH_URL` in their environment. `package` defaults to the `.deb`'s own
+`Package` field and `unit` to the package name, with `.service` appended when the
+name has no suffix. On failure the step prints `systemctl status` and the unit's journal
+since the step began (`journal-lines`, default 200). The `unit-path` output is the
+installed unit file.
 
 ---
 
@@ -688,7 +952,165 @@ does not ship a prerelease to apt users.
 
 `dry-run`, `apt-repository` and `pool-path` behave as in `apt-pool-push`. The control
 metadata inputs (`description`, `maintainer`, `section`, `depends`, `homepage`,
-`install-path`, `include-docs`) and `targets` are passed through to `deb-from-dist`.
+`install-path`, `include-docs`), `targets`, `libc-depends` and the
+[service-mode](#service-packages) inputs are passed through to `deb-from-dist`.
+
+**A service package.** If any service-mode input names a file (`systemd-units`,
+`conffiles`, `files` or a fragment), the job first checks out your repository at the
+commit being released, and the paths are relative to it. This replaces a hand-written
+`publish-deb.yml` plus `packaging/deb/build.sh`. For valycheck, the wrapper's job
+becomes the following, and `packaging/deb` keeps only the unit and the two `/etc`
+files. `build.sh`, `control.in`, `conffiles`, `postinst`, `prerm` and `postrm` are
+all generated now:
+
+```yaml
+jobs:
+  deb:
+    uses: rsvalerio/forge/.github/workflows/publish-deb-dist.yml@v1
+    with:
+      plan: ${{ inputs.plan }}
+      description: |
+        Self-hosted uptime monitor
+        valycheck checks HTTP(S), TCP, DNS, ... targets on a schedule.
+
+        This package installs it as the valycheck systemd service, run by the
+        valycheck system user, with its settings in /etc/valycheck.
+      maintainer: Rodrigo Valeri <rsvalerio@users.noreply.github.com>
+      homepage: https://github.com/valycorp/valycheck
+      section: net
+      depends: ca-certificates
+      runs-on: ubuntu-24.04
+      systemd-units: packaging/deb/valycheck.service
+      conffiles: |
+        packaging/deb/valycheck.env  /etc/valycheck/ 0640
+        packaging/deb/valycheck.toml /etc/valycheck/ 0640 root:valycheck
+      files: examples/valycheck.toml /usr/share/doc/valycheck/valycheck.toml.example
+      system-user: valycheck
+      state-dir: /var/lib/valycheck
+    secrets:
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+```
+
+---
+
+## publish-ghcr
+
+A multi-arch container image on ghcr.io, as a cargo-dist custom publish job next to
+`publish-homebrew` and `publish-deb-dist`. It takes the version from the plan, builds your
+Dockerfile once per platform on a native runner, pushes each image by digest, and joins
+the digests into one manifest tagged `<image>:<version>` and `<image>:latest`. It needs no
+secrets: it logs in with the run's `GITHUB_TOKEN`, and only needs `packages: write`.
+
+Wiring it up takes three edits in the consumer, plus one manual step after the first
+release.
+
+**1. A local wrapper**, `.github/workflows/publish-ghcr.yml`. `publish-jobs` resolves a
+local path, and `dist generate` never touches this file:
+
+```yaml
+name: Publish image
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+jobs:
+  image:
+    uses: rsvalerio/forge/.github/workflows/publish-ghcr.yml@v1
+    with:
+      plan: ${{ inputs.plan }}
+      labels: |
+        org.opencontainers.image.licenses=Apache-2.0
+```
+
+The chain is `release.yml` → wrapper → forge, which is 3 of the 4 permitted nesting
+levels. There is no `secrets:` block, because the workflow takes none.
+
+**2. The `publish-jobs` line** in `dist-workspace.toml`:
+
+```toml
+publish-jobs = ["./publish-homebrew", "./publish-deb-dist", "./publish-ghcr"]
+```
+
+**3. `release.yml`: the job, plus the `announce` edit.** Add the job next to the other
+custom publish jobs:
+
+```yaml
+  custom-publish-ghcr:
+    needs:
+      - plan
+      - host
+    if: ${{ !fromJson(needs.plan.outputs.val).announcement_is_prerelease || fromJson(needs.plan.outputs.val).publish_prereleases }}
+    uses: ./.github/workflows/publish-ghcr.yml
+    with:
+      plan: ${{ needs.plan.outputs.val }}
+    # publish-ghcr's build and manifest jobs declare `contents: read` (the checkout)
+    # and `packages: write` (the push), and a called workflow can only narrow what its
+    # caller grants. dist's generated block for a custom job (`id-token` + `packages`)
+    # leaves `contents` at `none`, and the run then fails before it starts.
+    permissions:
+      "contents": "read"
+      "packages": "write"
+```
+
+Then make `announce` wait for it, and still run when it skips itself on a prerelease:
+
+```diff
+   announce:
+     needs:
+       - plan
+       - host
+       - custom-publish-homebrew
++      - custom-publish-ghcr
+-    if: ${{ always() && needs.host.result == 'success' && (needs.custom-publish-homebrew.result == 'skipped' || needs.custom-publish-homebrew.result == 'success') }}
++    if: ${{ always() && needs.host.result == 'success' && (needs.custom-publish-homebrew.result == 'skipped' || needs.custom-publish-homebrew.result == 'success') && (needs.custom-publish-ghcr.result == 'skipped' || needs.custom-publish-ghcr.result == 'success') }}
+```
+
+With `publish-deb-dist` too, `announce` needs both, and its `if:` gets one clause per
+custom job.
+
+**4. After the first release: make the package public.** GHCR creates a new package as
+**private**, so `docker pull` without credentials
+fails with `unauthorized` or `denied` until the owner changes it. There is no REST
+endpoint for that change, so it cannot be scripted or put into Terraform. In the UI: the
+package page (`https://github.com/users/<owner>/packages/container/<name>/settings`, or
+`/orgs/<org>/packages/...` for an organisation) → **Danger Zone** → **Change visibility** →
+Public. It is a one-time step: later releases push to the same package and keep its
+visibility. An organisation can block public packages altogether (**Settings** →
+**Packages**), in which case the option is greyed out until an owner allows it. The same
+settings page is where you check that the package is linked to the repository: the
+`org.opencontainers.image.source` label, which the workflow always sets, does that on the
+first push.
+
+What the workflow does:
+
+1. Picks the release in the plan and reads its `app_version`. If the plan has more than
+   one release, pass `app` to choose. A version that is not a legal image tag (a semver
+   `+build` suffix) fails the job.
+2. Builds each platform in `platforms` (default `linux/amd64,linux/arm64`) on its own
+   runner: `runner-amd64` (default `ubuntu-24.04`) and `runner-arm64` (default
+   `ubuntu-24.04-arm`). Building arm64 under QEMU instead takes the better part of an
+   hour. Any other platform fails the job. Each image is pushed **by digest only** and
+   labelled `org.opencontainers.image.source` (which links the package to the
+   repository), `.version` and `.revision`, plus any `labels` you pass. Layers are
+   cached in the Actions cache unless `cache: false`.
+3. Joins the digests with `docker buildx imagetools create` into one manifest tagged
+   `<image>:<version>` and, unless the release is a prerelease, `<image>:latest`. No tag
+   exists before this, so a failed platform never leaves a single-arch tag behind.
+
+The Dockerfile builds from source: the job checks out the commit the release run is on
+(or `ref`), not dist's tarballs. `context` (default `.`), `dockerfile` (default
+`<context>/Dockerfile`) and `build-args` are passed to the build.
+
+`image` defaults to `ghcr.io/<owner>/<repo>`, lower-cased, and is the target override from
+design rule 1; it must be on ghcr.io. **Prereleases are skipped** like the other dist
+publish jobs: when `announcement_is_prerelease` is true and `publish_prereleases` is not.
+A prerelease the plan does publish gets its version tag and never `latest`.
+`tag-latest: false` drops `latest` from releases too. `dry-run: true` builds every
+platform and stops before the manifest: nothing is pushed or tagged, and the job never
+logs in. The outputs `image`, `version` and `tags` say what was (or would be) tagged.
 
 ---
 
@@ -715,6 +1137,10 @@ Before any repo can publish at all:
    crate — mostly `[workspace.package]` inheritance wiring.
 4. Check the crate names are actually available. `ops`, `event0` and `oxydraw` are short
    and plausibly taken.
+
+`cargo publish` runs with `RUSTC_WRAPPER` empty, so a `build.rustc-wrapper` (sccache) in
+your `.cargo/config.toml` does not fail it on a runner that has no sccache; see
+[bump](#a-rustc-wrapper-in-your-cargo-config-sccache).
 
 `cargo publish --workspace` handles inter-crate ordering itself. `cargo-release` and
 `release-plz` are deliberately not used: cocogitto already owns the version number, and two

@@ -1,0 +1,4 @@
+# The setting rust-ci has to win against: cargo's built-in git cannot use the App token,
+# so private-git-deps sets CARGO_NET_GIT_FETCH_WITH_CLI, which overrides this file.
+[net]
+git-fetch-with-cli = false

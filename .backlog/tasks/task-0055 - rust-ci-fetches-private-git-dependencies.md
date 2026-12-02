@@ -4,10 +4,12 @@ title: 'rust-ci fetches private git dependencies'
 status: To Do
 assignee: []
 created_date: '2026-10-25 16:13'
+updated_date: '2026-12-01 19:29'
 labels:
   - ci
   - security
 dependencies: []
+modified_files: []
 priority: high
 ordinal: 1000
 ---
@@ -44,3 +46,9 @@ ordinal: 1000
 - [ ] #5 test-self exercises the path against a private fixture repository and fails if the fetch does
 - [ ] #6 docs/consuming.md has a rust-ci section on private dependencies: the input, the secret, the App's required installation and permissions, and what is cached
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+branch worktree-agent-a3214ec7b3682e9b1, commits da55bb5, a9eb5f5 (actions/private-git-deps, rust-ci private-git-deps input, forge-ref input re-added). Blocked: test-self needs private repo rsvalerio/forge-fixture-private with the App installed (Contents: read). Unverified in CI.
+<!-- SECTION:NOTES:END -->

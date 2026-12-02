@@ -104,8 +104,9 @@ jobs:
       - name: ops verify
         run: ops verify
 
-  # The shell tests need only ops plus what the runner image ships (git, dpkg-deb); the
-  # move-major-tag test stubs `gh` itself.
+  # The shell tests need ops, cocogitto (the cog-bump test bumps throwaway repositories
+  # with the real cog, at mise.toml's pin) and what the runner image ships (git, dpkg-deb,
+  # readelf, cargo); the move-major-tag test stubs `gh` itself.
   qa:
     name: ops qa
     needs: changes
@@ -119,7 +120,7 @@ jobs:
       - name: Install pinned tools (mise.toml)
         uses: ./actions/setup-tools
         with:
-          tools: ops
+          tools: ops, cocogitto
 
       # Every check .ops.toml lists under [commands.qa]; see there for what each does.
       - name: ops qa
@@ -146,6 +147,78 @@ jobs:
       dry-run: true
       auth: none
 
+  # publish-ghcr.yml under dry-run, on the fixture Dockerfile (ci/fixtures/publish-ghcr,
+  # FROM scratch so nothing is pulled). It builds every platform on its native runner and
+  # carries each digest through to the manifest job, which checks the count and stops
+  # before tagging: nothing is pushed, and the job never logs in. The image names are
+  # throwaway ones that no release publishes, so even a dry-run regression could not
+  # touch a production image. Two calls, because the `latest` rule is the part a
+  # regression would ship silently: a release gets it, a prerelease does not. The jobs
+  # grant `packages: write` only because publish-ghcr.yml declares it (a called workflow
+  # can narrow its caller's permissions, never widen them); a dry run never uses it.
+  publish-ghcr-dry-run:
+    name: publish-ghcr dry run on a fixture image
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-ghcr.yml
+    with:
+      plan: >-
+        {"announcement_is_prerelease": false, "publish_prereleases": false,
+         "releases": [{"app_name": "forge-fixture", "app_version": "1.2.3", "artifacts": []}]}
+      image: ghcr.io/rsvalerio/forge-test-self-publish-ghcr
+      context: ci/fixtures/publish-ghcr
+      dry-run: true
+
+  publish-ghcr-dry-run-prerelease:
+    name: publish-ghcr dry run on a prerelease
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-ghcr.yml
+    with:
+      plan: >-
+        {"announcement_is_prerelease": true, "publish_prereleases": true,
+         "releases": [{"app_name": "forge-fixture", "app_version": "1.3.0-rc.1", "artifacts": []},
+                      {"app_name": "other", "app_version": "9.9.9", "artifacts": []}]}
+      app: forge-fixture
+      image: ghcr.io/rsvalerio/Forge-Test-Self-Publish-GHCR-Prerelease
+      context: ci/fixtures/publish-ghcr
+      dockerfile: ci/fixtures/publish-ghcr/Dockerfile
+      platforms: linux/amd64
+      dry-run: true
+
+  publish-ghcr-tags:
+    name: publish-ghcr tags latest on releases only
+    needs: [changes, publish-ghcr-dry-run, publish-ghcr-dry-run-prerelease]
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Assert the image names and tags
+        env:
+          RELEASE_RESULT: ${{ needs.publish-ghcr-dry-run.result }}
+          PRERELEASE_RESULT: ${{ needs.publish-ghcr-dry-run-prerelease.result }}
+          RELEASE_TAGS: ${{ needs.publish-ghcr-dry-run.outputs.tags }}
+          PRERELEASE_TAGS: ${{ needs.publish-ghcr-dry-run-prerelease.outputs.tags }}
+          PRERELEASE_IMAGE: ${{ needs.publish-ghcr-dry-run-prerelease.outputs.image }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          [ "$RELEASE_RESULT" = success ] || fail "the release dry run ended '$RELEASE_RESULT'"
+          [ "$PRERELEASE_RESULT" = success ] || fail "the prerelease dry run ended '$PRERELEASE_RESULT'"
+          image=ghcr.io/rsvalerio/forge-test-self-publish-ghcr
+          [ "$RELEASE_TAGS" = "$image:1.2.3 $image:latest" ] \
+            || fail "release tags are '$RELEASE_TAGS'"
+          # Lower-cased, the `app` release picked out of two, and no latest.
+          [ "$PRERELEASE_IMAGE" = "${image}-prerelease" ] \
+            || fail "prerelease image is '$PRERELEASE_IMAGE'"
+          [ "$PRERELEASE_TAGS" = "${image}-prerelease:1.3.0-rc.1" ] \
+            || fail "prerelease tags are '$PRERELEASE_TAGS'"
+
   # rust-ci.yml is the most-consumed workflow. ci/fixtures/rust-ci/ops is a crate that
   # passes every gate it runs: `ops verify`, `ops qa`, and the msrv job (the fixture
   # declares rust-version and a matching clippy.toml msrv). Its own
@@ -159,6 +232,112 @@ jobs:
     with:
       working-directory: ci/fixtures/rust-ci/ops
       run-msrv: true
+
+  # rust-ci with `private-git-deps`: each fixture depends on rsvalerio/forge-fixture-private,
+  # a private repository (its contents are in the fixtures' Cargo.toml), so every gate fails
+  # unless the fetch succeeds. private-ssh uses an ssh:// URL and sets
+  # `net.git-fetch-with-cli = false`; private-https uses an https:// URL and no cargo config.
+  # forge-ref is this commit, so the action under test is this change's, not v1's. Skipped
+  # where GH_APP_PRIVATE_KEY is not available, as signed-commit below.
+  rust-ci-private-deps:
+    name: rust-ci private deps (${{ matrix.fixture }})
+    needs: changes
+    if: >-
+      !cancelled() && needs.changes.outputs.code != 'false' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [private-ssh, private-https]
+    uses: ./.github/workflows/rust-ci.yml
+    with:
+      working-directory: ci/fixtures/rust-ci/${{ matrix.fixture }}
+      run-msrv: true
+      private-git-deps: rsvalerio/forge-fixture-private
+      forge-ref: ${{ github.sha }}
+    secrets:
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+
+  # actions/private-git-deps on its own: that the fixture repository really is private (so
+  # the rust-ci job above proves something), that a list spanning two owners is refused,
+  # that both fixtures fetch once the action has run, and that the token ends up nowhere a
+  # cache, artifact or scan would read it.
+  private-git-deps:
+    name: private-git-deps fetches a private dependency, and keeps the token in RUNNER_TEMP
+    needs: changes
+    if: >-
+      !cancelled() && needs.changes.outputs.code != 'false' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Without the action, the fixture does not fetch
+        working-directory: ci/fixtures/rust-ci/private-https
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+        run: |
+          if cargo fetch; then
+            echo "::error::rsvalerio/forge-fixture-private fetched without credentials; it must be private"
+            exit 1
+          fi
+
+      - name: Two owners are refused
+        id: two-owners
+        continue-on-error: true
+        uses: ./actions/private-git-deps
+        with:
+          repositories: rsvalerio/forge-fixture-private, valycorp/event0
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.GH_APP_CLIENT_ID }}
+
+      - name: Assert the two-owner list failed
+        if: steps.two-owners.outcome != 'failure'
+        run: |
+          echo "::error::private-git-deps accepted repositories under two owners"
+          exit 1
+
+      - name: Credentials for the fixture
+        uses: ./actions/private-git-deps
+        with:
+          repositories: rsvalerio/forge-fixture-private
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.GH_APP_CLIENT_ID }}
+
+      - name: Both fixtures fetch, ssh:// and https://
+        run: |
+          set -euo pipefail
+          for fixture in private-ssh private-https; do
+            (cd "ci/fixtures/rust-ci/${fixture}" && cargo fetch)
+          done
+
+      - name: The token is in RUNNER_TEMP only
+        run: |
+          set -euo pipefail
+          case "$GIT_CONFIG_GLOBAL" in
+            "$RUNNER_TEMP"/*) ;;
+            *) echo "::error::GIT_CONFIG_GLOBAL is '$GIT_CONFIG_GLOBAL', not under RUNNER_TEMP"; exit 1 ;;
+          esac
+          header="$(git config --global --get-urlmatch http.extraheader https://github.com/rsvalerio/forge-fixture-private)"
+          token="$(base64 -d <<<"${header##* }" | cut -d: -f2-)"
+          echo "::add-mask::$token"
+          [ -n "$token" ] || { echo "::error::no token header for rsvalerio"; exit 1; }
+          [ -z "$(git config --global --get-urlmatch http.extraheader https://github.com/rust-lang/cargo || true)" ] \
+            || { echo "::error::the header reaches another owner"; exit 1; }
+          for place in "$HOME/.gitconfig" "$HOME/.cargo" "$GITHUB_WORKSPACE"; do
+            if [ -e "$place" ] && grep -rqsF -e "$token" -e "${header##* }" "$place"; then
+              echo "::error::the token is in ${place}"
+              exit 1
+            fi
+          done
 
   # `pins: repo`, what bump.yml's `tool-pins: repo` passes: a tool the caller's mise.toml
   # pins installs at that pin, one it does not pin at forge's. The fixture pins cocogitto
@@ -376,6 +555,67 @@ jobs:
           [ "$(git -C "$work/remote.git" ls-tree --name-only HEAD:pool | wc -l)" = 2 ] \
             || { echo "::error::expected both .debs in the pool"; exit 1; }
 
+      # Service mode: the same release as a daemon package, with the fixture unit, conffiles
+      # and fragment from ci/fixtures/deb-from-dist. The generated maintainer scripts run
+      # for real here (dpkg, adduser, systemd), which the local test can only stub.
+      - name: Package ops v0.65.0 as a service
+        id: service
+        uses: ./actions/deb-from-dist
+        with:
+          tag: v0.65.0
+          repository: rsvalerio/ops
+          app: ops
+          package-name: forge-demo
+          targets: x86_64-unknown-linux-gnu
+          description: forge test-self service-mode build; not published.
+          maintainer: forge test-self <noreply@example.invalid>
+          output-dir: ${{ runner.temp }}/service
+          systemd-units: ci/fixtures/deb-from-dist/forge-demo.service
+          conffiles: |
+            ci/fixtures/deb-from-dist/forge-demo.env  /etc/forge-demo/ 0640
+            ci/fixtures/deb-from-dist/forge-demo.toml /etc/forge-demo/ 0640 root:forge-demo
+          system-user: forge-demo
+          state-dir: /var/lib/forge-demo
+          postinst-fragment: ci/fixtures/deb-from-dist/postinst.sh
+
+      - name: The service package installs, upgrades and purges
+        env:
+          DEB: ${{ steps.service.outputs.debs }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          expect_stat() { # path "owner:group mode"
+            [ "$(sudo stat -c '%U:%G %a' "$1")" = "$2" ] || fail "$1 is $(sudo stat -c '%U:%G %a' "$1"), expected $2"
+          }
+          dpkg-deb --info "$DEB"
+          dpkg-deb --field "$DEB" Depends | grep -q 'libc6 (>= ' || fail "no derived libc6 Depends"
+          # The plain ops package above owns /usr/bin/ops too.
+          sudo dpkg --purge ops
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get install -y "$DEB" | tee "$RUNNER_TEMP/install.log"
+          grep -q 'forge-demo postinst fragment: configure' "$RUNNER_TEMP/install.log" \
+            || fail "the postinst fragment did not run"
+
+          getent passwd forge-demo || fail "no forge-demo user"
+          expect_stat /var/lib/forge-demo "forge-demo:forge-demo 750"
+          expect_stat /etc/forge-demo/forge-demo.toml "root:forge-demo 640"
+          expect_stat /etc/forge-demo/forge-demo.env "root:root 640"
+          [ "$(systemctl is-enabled forge-demo.service)" = enabled ] || fail "the unit is not enabled"
+          [ "$(systemctl is-active forge-demo.service || true)" = inactive ] || fail "the unit was started on install"
+
+          # Upgrade over a locally edited conffile: the edit and the ownership both stay.
+          echo "# local edit" | sudo tee -a /etc/forge-demo/forge-demo.toml >/dev/null
+          sudo chmod 0644 /etc/forge-demo/forge-demo.toml
+          sudo dpkg -i --force-confold "$DEB"
+          sudo grep -q '# local edit' /etc/forge-demo/forge-demo.toml || fail "the upgrade replaced the edited conffile"
+          expect_stat /etc/forge-demo/forge-demo.toml "root:forge-demo 640"
+
+          sudo apt-get purge -y forge-demo
+          [ ! -e /usr/lib/systemd/system/forge-demo.service ] || fail "the unit survived the purge"
+          [ ! -e /var/lib/forge-demo ] || fail "purge left the state dir"
+          [ ! -e /etc/forge-demo ] || fail "purge left /etc/forge-demo"
+          getent passwd forge-demo >/dev/null || fail "purge deleted the user (Debian policy keeps it)"
+
       - name: An unmappable target is rejected
         id: unmappable
         continue-on-error: true
@@ -393,6 +633,85 @@ jobs:
         if: steps.unmappable.outcome != 'failure'
         run: |
           echo "::error::deb-from-dist accepted aarch64-apple-darwin"
+          exit 1
+
+  # A real service package through deb-service-smoke on the runner's own systemd: once
+  # reinstalling over itself, once upgrading to a newer version, and once with a wrong
+  # expected mode, which must fail the step. The fixture (ci/fixtures/deb-service-smoke)
+  # is packaged the way a service is: system user, group-only conffile, 0750 state
+  # directory, unit enabled but not started on install, state removed on purge.
+  deb-service-smoke:
+    name: deb-service-smoke on a fixture service
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the fixture service package, 1.0 and 1.1
+        id: fixture
+        run: |
+          set -euo pipefail
+          {
+            echo "v1=$(ci/fixtures/deb-service-smoke/build.sh 1.0 "$RUNNER_TEMP/debs")"
+            echo "v2=$(ci/fixtures/deb-service-smoke/build.sh 1.1 "$RUNNER_TEMP/debs")"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Install, start, reload, reinstall and purge
+        id: reinstall
+        uses: ./actions/deb-service-smoke
+        with:
+          deb: ${{ steps.fixture.outputs.v1 }}
+          user: forge-smoke
+          paths: |
+            /etc/forge-smoke/forge-smoke.conf root:forge-smoke 640
+            /var/lib/forge-smoke forge-smoke:forge-smoke 750
+          setup: |
+            [ "$PACKAGE" = forge-smoke ] && [ "$UNIT" = forge-smoke.service ]
+          health-url: http://127.0.0.1:18080/healthz
+          checks: |
+            [ "$(curl -fsS "$HEALTH_URL")" = ok ]
+          kept-on-upgrade: /var/lib/forge-smoke/healthz
+          purged-paths: |
+            /var/lib/forge-smoke
+            /etc/forge-smoke
+
+      - name: The unit-path output names the installed unit
+        env:
+          UNIT_PATH: ${{ steps.reinstall.outputs.unit-path }}
+        run: |
+          [ "$UNIT_PATH" = /usr/lib/systemd/system/forge-smoke.service ] \
+            || { echo "::error::unit-path output is '$UNIT_PATH'"; exit 1; }
+
+      - name: The same cycle, upgrading 1.0 to 1.1
+        uses: ./actions/deb-service-smoke
+        with:
+          deb: ${{ steps.fixture.outputs.v1 }}
+          upgrade-deb: ${{ steps.fixture.outputs.v2 }}
+          unit: forge-smoke.service
+          user: forge-smoke
+          paths: |
+            /etc/forge-smoke/forge-smoke.conf root:forge-smoke 640
+            /var/lib/forge-smoke forge-smoke:forge-smoke 750
+          health-url: http://127.0.0.1:18080/healthz
+          kept-on-upgrade: /var/lib/forge-smoke/healthz
+          purged-paths: /var/lib/forge-smoke
+
+      - name: A wrong expected mode fails the step
+        id: wrong-mode
+        continue-on-error: true
+        uses: ./actions/deb-service-smoke
+        with:
+          deb: ${{ steps.fixture.outputs.v1 }}
+          paths: /var/lib/forge-smoke forge-smoke:forge-smoke 755
+          health-url: http://127.0.0.1:18080/healthz
+
+      - name: Assert the wrong mode failed the step
+        if: steps.wrong-mode.outcome != 'failure'
+        run: |
+          echo "::error::deb-service-smoke accepted a 0750 state directory as 755"
           exit 1
 
   # Proves the claim the whole verified-bump design rests on: that GraphQL
