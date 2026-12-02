@@ -339,6 +339,134 @@ jobs:
             fi
           done
 
+  # bump.yml's half of private dependencies, which cannot run here (it pushes): its steps in
+  # its order, on a throwaway repository built from the private-https fixture. The cog hook
+  # is `cargo set-version`, which loads the workspace metadata and so fails unless the private
+  # dependency is fetched; then the clear step bump.yml runs before pushing leaves git no
+  # header for the owner. Skipped where GH_APP_PRIVATE_KEY is not available.
+  bump-private-deps:
+    name: bump's cog step with a private git dependency
+    needs: changes
+    if: >-
+      !cancelled() && needs.changes.outputs.code != 'false' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Credentials for private git dependencies
+        uses: ./actions/private-git-deps
+        with:
+          repositories: rsvalerio/forge-fixture-private
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.GH_APP_CLIENT_ID }}
+
+      - name: Install cargo-edit and cocogitto (bump.yml's install-tools)
+        uses: ./actions/setup-tools
+        with:
+          tools: cargo-edit, cocogitto
+
+      # Only Cargo.toml and src: the fixture's mise.toml would make mise's shims look for
+      # its Rust pin, which this job does not install.
+      - name: A repository to bump, depending on the private fixture
+        id: repo
+        env:
+          FIXTURE: ci/fixtures/rust-ci/private-https
+        run: |
+          set -euo pipefail
+          repo="${RUNNER_TEMP}/bump-private"
+          mkdir -p "$repo"
+          cp -R "$FIXTURE/Cargo.toml" "$FIXTURE/src" "$repo/"
+          printf '%s\n' 'tag_prefix = "v"' \
+            'pre_bump_hooks = ["cargo set-version {{version}}"]' >"$repo/cog.toml"
+          cd "$repo"
+          git init -q -b main
+          git config user.name "forge test"
+          git config user.email "test@example.invalid"
+          git add -A
+          git commit -q -m "chore: initial commit"
+          git tag v0.0.0
+          echo '//' >>src/lib.rs
+          git commit -q -am "feat: something to release"
+          echo "path=$repo" >>"$GITHUB_OUTPUT"
+
+      - name: Run cog bump --auto
+        id: cog
+        uses: ./actions/cog-bump
+        with:
+          working-directory: ${{ steps.repo.outputs.path }}
+
+      - name: The bump set the version through the private dependency
+        env:
+          REPO: ${{ steps.repo.outputs.path }}
+          BUMPED: ${{ steps.cog.outputs.bumped }}
+          TAG: ${{ steps.cog.outputs.tag }}
+        run: |
+          set -euo pipefail
+          [ "$BUMPED" = true ] && [ "$TAG" = v0.1.0 ] \
+            || { echo "::error::bumped='$BUMPED' tag='$TAG', expected true and v0.1.0"; exit 1; }
+          grep -qx 'version = "0.1.0"' "$REPO/Cargo.toml" \
+            || { echo "::error::cargo set-version did not write 0.1.0"; exit 1; }
+          git -C "$REPO" show --stat HEAD
+
+      - name: Stop sending the dependencies' token
+        run: '"$GITHUB_WORKSPACE/actions/private-git-deps/private-git-deps.sh" clear'
+
+      - name: git sends the owner no header after clear
+        run: |
+          set -euo pipefail
+          if git config --global --get-urlmatch http.extraheader https://github.com/rsvalerio/forge-fixture-private; then
+            echo "::error::a header for rsvalerio survived clear"
+            exit 1
+          fi
+          if git ls-remote https://github.com/rsvalerio/forge-fixture-private >/dev/null 2>&1; then
+            echo "::error::the private fixture is still readable after clear"
+            exit 1
+          fi
+
+  # publish-deb.yml with `private-git-deps`: the build command compiles the private-https
+  # fixture, so it fails unless the dependency is fetched, and packs a throwaway .deb.
+  # apt-pool-push runs as a dry run against the private fixture repository standing in for
+  # the apt repository, a repository the App is installed on: it mints its own token, checks
+  # out and stages, after the clear step, and pushes nothing. Skipped where
+  # GH_APP_PRIVATE_KEY is not available.
+  publish-deb-private-deps:
+    name: publish-deb dry run with a private git dependency
+    needs: changes
+    if: >-
+      !cancelled() && needs.changes.outputs.code != 'false' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    uses: ./.github/workflows/publish-deb.yml
+    with:
+      package-name: forge-fixture-private-https
+      version: 0.0.0
+      working-directory: ci/fixtures/rust-ci/private-https
+      build-command: |
+        set -euo pipefail
+        cargo build
+        rm -rf target/deb
+        mkdir -p target/deb/DEBIAN
+        printf '%s\n' 'Package: forge-fixture-private-https' 'Version: 0.0.0' \
+          'Architecture: all' 'Maintainer: forge test <test@example.invalid>' \
+          'Description: forge test-self fixture' >target/deb/DEBIAN/control
+        dpkg-deb --build --root-owner-group target/deb target/forge-fixture-private-https_0.0.0_all.deb
+      deb-path-command: echo ci/fixtures/rust-ci/private-https/target/forge-fixture-private-https_0.0.0_all.deb
+      apt-repository: rsvalerio/forge-fixture-private
+      owner: rsvalerio
+      dry-run: true
+      private-git-deps: rsvalerio/forge-fixture-private
+      forge-ref: ${{ github.sha }}
+    secrets:
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+
   # `pins: repo`, what bump.yml's `tool-pins: repo` passes: a tool the caller's mise.toml
   # pins installs at that pin, one it does not pin at forge's. The fixture pins cocogitto
   # behind forge's mise.toml and leaves yq out. actions/setup-tools/setup-tools.test.sh

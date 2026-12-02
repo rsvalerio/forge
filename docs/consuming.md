@@ -176,6 +176,52 @@ jobs:
   sparsely into `.forge/` and hidden from git. Pin it with the `uses:` ref if you
   SHA-pin ([versioning.md](versioning.md#sha-pinning-takes-two-refs-not-one)).
 
+#### In the other workflows
+
+[bump](#bump) and [publish-deb](#publish-deb) take the same `private-git-deps` input and
+`GH_APP_PRIVATE_KEY` secret, with `app-client-id` and `forge-ref` meaning what they
+mean here, and run the same action before any step that runs cargo:
+
+```yaml
+jobs:
+  bump:
+    uses: rsvalerio/forge/.github/workflows/bump.yml@v1
+    with:
+      branch: ${{ github.event.workflow_run.head_branch }}
+      private-git-deps: valycorp/event0, valycorp/dbsec
+    secrets:
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+```
+
+- **bump** needs it because cog's `pre_bump_hooks` run `cargo set-version`, which loads
+  the workspace metadata and so fetches every git dependency not already in the runner's
+  cargo cache, which on a fresh runner is all of them. The action runs after the App
+  identity is set and before Rust and the tools are installed.
+- **publish-deb** needs it because `build-command` compiles. The action runs right
+  before it.
+- Both already took the secret, which mints their own App token, so the only new
+  setting is the list. The App must be installed on the dependencies' owner with
+  **Contents: read** on each of them, as for rust-ci.
+- **Both stop git sending the token once cargo is done**, before they write to GitHub
+  with their own token (bump's push, publish-deb's `apt-pool-push`). git sends the header
+  of the most specific matching URL, and `https://github.com/OWNER/` is more specific than
+  the `https://github.com/` that `actions/checkout` configures, so a write to a
+  repository under the dependencies' owner (`rsvalerio/apt` with `rsvalerio/...`
+  dependencies, or a bump of `valycorp/x` with `valycorp/...` ones) would otherwise go out
+  with the dependencies' read-only token and be refused.
+  `actions/private-git-deps/private-git-deps.sh clear` does it.
+
+The other workflows do not take it:
+
+- **publish-homebrew** and **publish-deb-dist** repackage the archives cargo-dist built
+  in the release workflow, which is the one that compiles, and is cargo-dist's own
+  generated workflow: they never run cargo. A private dependency is the release
+  workflow's concern, through the action below.
+- **publish-crates** cannot publish such a crate at all: crates.io rejects a git
+  dependency that has no registry `version` to fall back on, so a crate with a private
+  git dependency is not publishable there, with or without credentials. Keep
+  `publish = false` on it.
+
 Another workflow that runs cargo can use the action directly, after its checkout:
 
 ```yaml
@@ -215,6 +261,10 @@ jobs:
 
 Note the explicit `secrets:` block rather than `secrets: inherit` — inherit passes
 everything the caller holds, and this workflow needs exactly one secret (PLAN.md §9.3).
+
+A workspace with git dependencies on private repositories lists them in
+`private-git-deps`, as for rust-ci: `cargo set-version` fetches them
+([Private git dependencies](#in-the-other-workflows)).
 
 No `owner` either, whoever owns the repository: the App token is scoped to the caller's
 own owner (`github.repository_owner`) unless `owner` says otherwise. It used to default
@@ -572,6 +622,10 @@ Defaults match oxydraw's existing layout (`make build` in `packaging/`,
 
 The pool commit itself is [`apt-pool-push`](#apt-pool-push); `publish-deb` builds the
 package and hands it over.
+
+A workspace with git dependencies on private repositories lists them in
+`private-git-deps`, as for rust-ci, so `build-command` can fetch them
+([Private git dependencies](#in-the-other-workflows)).
 
 ---
 
