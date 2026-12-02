@@ -96,7 +96,7 @@ reads forge's.
 | cargo-llvm-cov | `ops coverage` | `"aqua:taiki-e/cargo-llvm-cov" = "<version>"`; no forge workflow runs it, so forge pins none |
 | trivy | `ops sec` (in `qa`) | `trivy = "0.70.0"` (aqua) |
 | cocogitto (`cog`) | bump.yml | `cocogitto = "7.0.0"` (aqua) |
-| cargo-dist (`dist`) | a repo's dist-generated release workflow | `cargo-dist = "<version>"` (aqua), equal to `cargo-dist-version` in `dist-workspace.toml`, which is what dist's own workflow installs; forge pins none |
+| cargo-dist (`dist`) | a repo's dist-generated release workflow | `cargo-dist = "<version>"` (aqua) for laptops, equal to `cargo-dist-version` in `dist-workspace.toml`; forge pins none. CI does not install it through mise: the [canonical release.yml](consuming.md#releaseyml-for-cargo-dist) keeps dist's installer at `cargo-dist-version` and makes a failed download fail the step (forge TASK-0065) |
 | gh, jq | bump, publish-\*, apt-pool-push scripts | preinstalled on GitHub runners; `gh` and `jq` (aqua) for laptops |
 | actionlint, shellcheck, yq | forge's own `ops verify` | `actionlint = "1.7.12"`, `shellcheck = "0.11.0"`, `yq = "4.53.6"` (aqua); forge only |
 | Rust toolchain, rustfmt, clippy | every cargo gate | `rust = { version = "1.98.0", components = "rustfmt,clippy" }` (installed through rustup; mise sets `RUSTUP_TOOLCHAIN`). Optional for rust-ci: without it, the runner's stable toolchain runs |
