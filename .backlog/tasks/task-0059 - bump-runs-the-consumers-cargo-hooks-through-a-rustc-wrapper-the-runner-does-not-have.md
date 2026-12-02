@@ -1,10 +1,10 @@
 ---
 id: TASK-0059
 title: 'bump runs the consumer''s cargo hooks through a rustc wrapper the runner does not have'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:00'
-updated_date: '2026-12-01 19:29'
+updated_date: '2026-12-02 21:48'
 labels:
   - ci
   - bump
@@ -30,13 +30,17 @@ Related: rsvalerio/ops TASK-2905 (sccache through mise [env]).
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 bump's cog step runs with RUSTC_WRAPPER empty, so a consumer's rustc-wrapper config cannot break it
-- [ ] #2 The other forge workflows that run cargo are checked and fixed or documented
-- [ ] #3 docs/consuming.md notes it, so consumers can drop their own workaround
+- [x] #1 bump's cog step runs with RUSTC_WRAPPER empty, so a consumer's rustc-wrapper config cannot break it
+- [x] #2 The other forge workflows that run cargo are checked and fixed or documented
+- [x] #3 docs/consuming.md notes it, so consumers can drop their own workaround
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 bump branch worktree-agent-a6c58cd7714c58e35, commit d1145a2 (RUSTC_WRAPPER and RUSTC_WORKSPACE_WRAPPER emptied in cog-bump and publish-crates; consuming.md section). Unverified in CI.
+
+Merged in #41 (1d570ce); every criterion passed in CI run 46972388179.
+
 <!-- SECTION:NOTES:END -->

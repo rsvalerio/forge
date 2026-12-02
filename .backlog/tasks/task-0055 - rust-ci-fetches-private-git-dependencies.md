@@ -1,10 +1,10 @@
 ---
 id: TASK-0055
 title: 'rust-ci fetches private git dependencies'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-10-25 16:13'
-updated_date: '2026-12-01 19:29'
+updated_date: '2026-12-02 21:48'
 labels:
   - ci
   - security
@@ -39,16 +39,20 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A caller of rust-ci.yml whose workspace has a git dependency on a private repository passes `verify`, `qa` and (when on) `msrv`, given only a repository list and the App secret
-- [ ] #2 Both `ssh://git@github.com/...` and `https://github.com/...` dependency URLs resolve, with and without `net.git-fetch-with-cli` in the consumer's cargo config
-- [ ] #3 The token is minted with `repositories:` limited to the listed dependencies and `contents: read`; dependencies under more than one owner either work or fail with a message that names the constraint
-- [ ] #4 Existing callers that pass no new input or secret see no change in behaviour
-- [ ] #5 test-self exercises the path against a private fixture repository and fails if the fetch does
-- [ ] #6 docs/consuming.md has a rust-ci section on private dependencies: the input, the secret, the App's required installation and permissions, and what is cached
+- [x] #1 A caller of rust-ci.yml whose workspace has a git dependency on a private repository passes `verify`, `qa` and (when on) `msrv`, given only a repository list and the App secret
+- [x] #2 Both `ssh://git@github.com/...` and `https://github.com/...` dependency URLs resolve, with and without `net.git-fetch-with-cli` in the consumer's cargo config
+- [x] #3 The token is minted with `repositories:` limited to the listed dependencies and `contents: read`; dependencies under more than one owner either work or fail with a message that names the constraint
+- [x] #4 Existing callers that pass no new input or secret see no change in behaviour
+- [x] #5 test-self exercises the path against a private fixture repository and fails if the fetch does
+- [x] #6 docs/consuming.md has a rust-ci section on private dependencies: the input, the secret, the App's required installation and permissions, and what is cached
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 branch worktree-agent-a3214ec7b3682e9b1, commits da55bb5, a9eb5f5 (actions/private-git-deps, rust-ci private-git-deps input, forge-ref input re-added). Blocked: test-self needs private repo rsvalerio/forge-fixture-private with the App installed (Contents: read). Unverified in CI.
+
+Merged in #41 (1d570ce); every criterion passed in CI run 46972388179.
+
 <!-- SECTION:NOTES:END -->

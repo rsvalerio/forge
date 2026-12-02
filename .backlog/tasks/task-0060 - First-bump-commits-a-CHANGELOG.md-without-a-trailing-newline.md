@@ -1,10 +1,10 @@
 ---
 id: TASK-0060
 title: 'First bump commits a CHANGELOG.md without a trailing newline'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:00'
-updated_date: '2026-12-01 19:29'
+updated_date: '2026-12-02 21:48'
 labels:
   - ci
   - bump
@@ -28,12 +28,16 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A first bump in a repo with no CHANGELOG.md commits one that passes ops end-of-file-fixer --check
-- [ ] #2 test-self covers it
+- [x] #1 A first bump in a repo with no CHANGELOG.md commits one that passes ops end-of-file-fixer --check
+- [x] #2 test-self covers it
+
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 bump branch worktree-agent-a6c58cd7714c58e35, commit 46f3558 (EOF newline normalised on every .md the bump touched; commit amended, tag moved). Test fails without fix. Unverified in CI.
+
+Merged in #41 (1d570ce); every criterion passed in CI run 46972388179.
+
 <!-- SECTION:NOTES:END -->
