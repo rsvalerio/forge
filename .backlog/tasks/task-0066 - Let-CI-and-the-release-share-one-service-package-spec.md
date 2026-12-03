@@ -1,9 +1,10 @@
 ---
 id: TASK-0066
 title: 'Let CI and the release share one service-package spec'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-02 23:19'
+updated_date: '2026-12-03 09:54'
 labels:
   - deb
   - duplication
@@ -27,7 +28,14 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A consumer declares its service package once, and both publish-deb-dist and a CI deb-from-dist step build from it
-- [ ] #2 docs/consuming.md shows the release wrapper and the CI smoke job using the shared spec
-- [ ] #3 A spec that names a missing file, or an inline input that conflicts with the spec, fails the step with a message
+- [x] #1 A consumer declares its service package once, and both publish-deb-dist and a CI deb-from-dist step build from it
+- [x] #2 docs/consuming.md shows the release wrapper and the CI smoke job using the shared spec
+- [x] #3 A spec that names a missing file, or an inline input that conflicts with the spec, fails the step with a message
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Decision (owner, 2026-12-03): a YAML spec read with yq (mikefarah v4), named by a `spec` input on deb-from-dist and publish-deb-dist; keys are the input names (app, package-name, control fields, service-mode inputs), run-specific inputs (source, arch, version, targets, docs, output-dir) are rejected as unknown keys. No precedence: unset inline takes the spec, equal passes, different fails naming both values. Defaults of section, install-path, include-docs, libc-depends and state-dir-mode moved from the yml files into deb-from-dist.sh so unset differs from default. publish-deb-dist's boolean include-docs/libc-depends cannot be unset: true defers to the spec, false against the spec's true fails. deb-from-dist has a new `package` output, which publish-deb-dist passes to apt-pool-push. Covered in deb-from-dist.test.sh (spec vs the same fields inline give identical packages, tarball vs binary source from one spec, 13 rejected specs/conflicts) and test-self's deb-from-dist job. Not run in forge's CI: publish-deb-dist.yml itself with `spec` (only actionlint reads it here; forge-testbed is its caller). valycheck is unchanged; it can move both copies to packaging/deb/package.yml once this is in v1.
+<!-- SECTION:NOTES:END -->

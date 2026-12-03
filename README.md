@@ -54,7 +54,7 @@ ci/fixtures/rust-ci/private-* # crates with a private git dependency (private-gi
 ci/fixtures/setup-tools/      # the caller's mise.toml test-self runs `pins: repo` against
 ci/fixtures/deb-service-smoke/ # the service package test-self runs deb-service-smoke against
 ci/fixtures/publish-ghcr/     # the Dockerfile test-self builds through publish-ghcr.yml (dry run)
-ci/fixtures/deb-from-dist/    # the unit, conffiles and fragments of deb-from-dist's service-mode tests
+ci/fixtures/deb-from-dist/    # the unit, conffiles, fragments and spec of deb-from-dist's service-mode tests
 ci/fixtures/release-template/ # the consumer wrappers and dist config the release.yml template is checked against
 templates/                    # SECURITY, CONTRIBUTING, CODE_OF_CONDUCT, issue + PR templates,
                               #   and the canonical dist release.yml (.github/workflows/)
