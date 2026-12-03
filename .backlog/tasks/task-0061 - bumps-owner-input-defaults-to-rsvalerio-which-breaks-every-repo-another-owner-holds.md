@@ -1,10 +1,10 @@
 ---
 id: TASK-0061
 title: 'bump''s owner input defaults to rsvalerio, which breaks every repo another owner holds'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-01 19:00'
-updated_date: '2026-12-02 21:48'
+updated_date: '2026-12-03 15:45'
 labels:
   - ci
   - bump
@@ -28,7 +28,7 @@ ordinal: 1000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A caller outside rsvalerio needs no owner input to bump
+- [x] #1 A caller outside rsvalerio needs no owner input to bump
 - [x] #2 rsvalerio callers behave as before
 - [x] #3 docs/consuming.md updated
 
@@ -42,5 +42,7 @@ bump branch worktree-agent-a6c58cd7714c58e35, commit 174258b (owner defaults to 
 Merged in #41 (1d570ce). Checked criteria passed in CI; unchecked ones are still open.
 
 Open: #1 no bump from a non-rsvalerio caller has run without the owner input yet (valycheck can drop its owner line after the next v1 release).
+
+Proven by valycheck v0.2.2 (https://github.com/valycorp/valycheck/actions/runs/47140062624), its first release on forge v0.9.0, 2026-12-03: valycorp/valycheck's bump.yml calls bump with no owner input (dropped in valycheck#66); Bump tagged v0.2.2 and dispatched Release.
 
 <!-- SECTION:NOTES:END -->

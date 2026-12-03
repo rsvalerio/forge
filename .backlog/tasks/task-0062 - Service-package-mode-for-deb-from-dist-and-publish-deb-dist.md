@@ -1,10 +1,10 @@
 ---
 id: TASK-0062
 title: 'Service-package mode for deb-from-dist and publish-deb-dist'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-01 19:00'
-updated_date: '2026-12-02 21:48'
+updated_date: '2026-12-03 15:45'
 labels:
   - ci
   - deb
@@ -33,7 +33,7 @@ valycheck also computes `Depends: libc6 (>= <newest GLIBC_ symbol>)` with readel
 - [x] #1 deb-from-dist accepts a unit file, /etc files marked as conffiles with owner, group and mode, a system user and a state dir, and generates the maintainer scripts
 - [x] #2 Optional custom maintainer-script fragments are supported
 - [x] #3 libc6 Depends is derived from the binary's GLIBC_ symbols
-- [ ] #4 valycheck can drop publish-deb.yml and build.sh and keep only its unit and config files
+- [x] #4 valycheck can drop publish-deb.yml and build.sh and keep only its unit and config files
 
 <!-- AC:END -->
 
@@ -45,5 +45,7 @@ branch worktree-agent-a929f051c0329a285, commits 2a1b894, 13801d6. AC1-3 impleme
 Merged in #41 (1d570ce). Checked criteria passed in CI; unchecked ones are still open.
 
 Open: #4 needs valycheck to migrate to the service mode after the next v1 release.
+
+Proven by valycheck v0.2.2 (https://github.com/valycorp/valycheck/actions/runs/47140062624), its first release on forge v0.9.0, 2026-12-03: valycheck#66 deleted publish-deb.yml, build.sh, control.in, conffiles and the maintainer scripts (only the unit and the two /etc files remain), and valycheck#67 moved the fields to packaging/deb/package.yml as deb-from-dist's spec. custom-publish-deb-dist built amd64 and arm64 from it and committed both to rsvalerio/apt (f0f8d75); the amd64 control, conffiles and generated postinst match what valycheck shipped before.
 
 <!-- SECTION:NOTES:END -->

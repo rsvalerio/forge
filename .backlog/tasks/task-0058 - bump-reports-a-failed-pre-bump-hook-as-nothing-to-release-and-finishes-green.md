@@ -4,7 +4,7 @@ title: 'bump reports a failed pre-bump hook as nothing to release and finishes g
 status: In Progress
 assignee: []
 created_date: '2026-12-01 19:00'
-updated_date: '2026-12-02 21:48'
+updated_date: '2026-12-03 15:45'
 labels:
   - ci
   - bump
@@ -44,5 +44,7 @@ bump branch worktree-agent-a6c58cd7714c58e35, commit 6016516 (new actions/cog-bu
 Merged in #41 (1d570ce). Checked criteria passed in CI; unchecked ones are still open.
 
 Open: #1 the failing hook fails the cog step (covered in ops qa), but the notify job opening the issue has not run on a real failing bump.
+
+valycheck v0.2.2 (https://github.com/valycorp/valycheck/actions/runs/47140062624) bumped through the stricter bump with a passing hook; AC #1 (a failing pre-bump hook opens the bump-failure issue) still has not run on a real failing bump, so this stays open.
 
 <!-- SECTION:NOTES:END -->

@@ -1,14 +1,16 @@
 ---
 id: TASK-0065
 title: 'Share the hand edits every dist-generated release.yml needs'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-01 19:00'
+updated_date: '2026-12-03 15:45'
 labels:
   - ci
   - release
   - duplication
 dependencies: []
+modified_files: []
 priority: medium
 ordinal: 1000
 ---
@@ -36,7 +38,14 @@ Pairs with rsvalerio/ops TASK-2903 (release scaffolding) and TASK-2904 (release 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The decision is recorded in docs, with the nesting-level analysis
-- [ ] #2 The list of required edits lives in one place that consumers follow or call, not copied in each repo
-- [ ] #3 A failed dist download fails the install step
+- [x] #1 The decision is recorded in docs, with the nesting-level analysis
+- [x] #2 The list of required edits lives in one place that consumers follow or call, not copied in each repo
+- [x] #3 A failed dist download fails the install step
+
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Proven by valycheck v0.2.2 (https://github.com/valycorp/valycheck/actions/runs/47140062624), its first release on forge v0.9.0, 2026-12-03: the decision and nesting analysis are in docs/consuming.md ("release.yml for cargo-dist"), the one list of edits is the canonical templates/.github/workflows/release.yml with its `# forge edit N` markers, and edit 4 runs the dist install under set -euo pipefail. valycheck's release.yml is that template minus the homebrew job (valycheck#66), and released v0.2.2 through it.
+<!-- SECTION:NOTES:END -->
