@@ -4,7 +4,8 @@
 # plain package (unchanged: no maintainer scripts), the libc6 Depends read from the
 # binary, service mode (unit, conffiles, extra files, user, state dir, fragments) and
 # the generated maintainer scripts run against stubs, and the binary source (a locally
-# built binary in place of a tarball). Needs dpkg-deb and readelf, no network and no root.
+# built binary in place of a tarball) and the package spec (the fields from a YAML file,
+# against the same fields inline). Needs dpkg-deb, readelf and yq, no network and no root.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,6 +16,12 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# The script runs with HOME pointing at the scratch directory, where a mise shim cannot
+# find its installs: put the yq the shim stands for on PATH itself.
+yq_bin="$(mise which yq 2>/dev/null || type -P yq || true)"
+[ -n "$yq_bin" ] || fail "the spec tests need yq (mise.toml pins it)"
+PATH="$(dirname "$yq_bin"):$PATH"
 
 # --- A dist release stand-in ---------------------------------------------------------------
 triple=x86_64-unknown-linux-gnu
@@ -270,6 +277,112 @@ expect_error b12 "'docs' applies only with 'binary'"
 build b13 ARTIFACTS_DIR=""
 expect_error b13 "'binary' (a local build)"
 for e in b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13; do
+  [ ! -d "${work}/out-${e}" ] || [ -z "$(ls -A "${work}/out-${e}")" ] || fail "${e} still built a package"
+done
+
+# --- The package spec -----------------------------------------------------------------------
+# build passes a description and a maintainer inline; emptied, they come from the spec.
+spec="${fixtures}/package.yml"
+from_spec=(DESCRIPTION="" MAINTAINER="" SPEC=ci/fixtures/deb-from-dist/package.yml)
+control_of() { # name -> the package's control file and maintainer scripts, in one string
+  local dir="${work}/$1-ctl" f
+  dpkg-deb --control "$deb" "$dir"
+  for f in control conffiles preinst postinst prerm postrm; do
+    [ ! -f "${dir}/${f}" ] || { echo "== ${f}"; cat "${dir}/${f}"; }
+  done
+}
+
+echo "spec: the package the same fields give inline"
+build spec "${from_spec[@]}"
+expect_ok spec
+[ "$(basename "$deb")" = forge-demo_1.2.3_amd64.deb ] || fail "spec package is $(basename "$deb")"
+[ "$(field Section)" = net ] || fail "spec Section is '$(field Section)'"
+[ "$(field Maintainer)" = "forge test-self <noreply@example.invalid>" ] || fail "spec Maintainer is '$(field Maintainer)'"
+[ "$(field Depends)" = "libc6 (>= ${glibc}), adduser, ca-certificates" ] || fail "spec Depends is '$(field Depends)'"
+spec_control="$(control_of spec)"
+spec_listing="$(contents | awk '{ print $1, $2, $NF }')"
+grep -q 'install -d -o forge-demo -g forge-demo -m 0750 /var/lib/forge-demo' <<<"$spec_control" \
+  || fail "the spec's unquoted 0750 did not reach postinst as written:
+$spec_control"
+grep -q '^ Never published\.$' <<<"$spec_control" || fail "the spec's description lost its last line"
+build spec-inline PACKAGE=forge-demo SECTION=net DEPENDS=ca-certificates \
+  DESCRIPTION="forge deb-from-dist spec fixture
+Built by forge's tests from ci/fixtures/deb-from-dist/package.yml.
+
+Never published." MAINTAINER="forge test-self <noreply@example.invalid>" \
+  SYSTEMD_UNITS=ci/fixtures/deb-from-dist/forge-demo.service \
+  CONFFILES="ci/fixtures/deb-from-dist/forge-demo.env  /etc/forge-demo/ 0640
+ci/fixtures/deb-from-dist/forge-demo.toml /etc/forge-demo/ 0640 root:forge-demo" \
+  FILES="ci/fixtures/deb-from-dist/forge-demo.toml /usr/share/doc/forge-demo/forge-demo.toml.example" \
+  SYSTEM_USER=forge-demo STATE_DIR=/var/lib/forge-demo STATE_DIR_MODE=0750 \
+  POSTINST_FRAGMENT=ci/fixtures/deb-from-dist/postinst.sh
+expect_ok spec-inline
+[ "$(control_of spec-inline)" = "$spec_control" ] || fail "spec and inline packages differ in control:
+$(diff <(control_of spec-inline) <(echo "$spec_control") || true)"
+[ "$(contents | awk '{ print $1, $2, $NF }')" = "$spec_listing" ] || fail "spec and inline packages differ in contents"
+
+echo "spec: the binary source builds the same package from it (CI and the release)"
+build spec-binary "${binary[@]}" ARCH=amd64 SOURCE_DIR="$repo" BINARY="${src}/target/release/ops-built" \
+  DOCS="${src}/LICENSE ${src}/README.md" "${from_spec[@]}"
+expect_ok spec-binary
+[ "$(control_of spec-binary)" = "$spec_control" ] || fail "tarball and binary packages from one spec differ in control:
+$(diff <(control_of spec-binary) <(echo "$spec_control") || true)"
+[ "$(contents | awk '{ print $1, $2, $NF }')" = "$spec_listing" ] || fail "tarball and binary packages from one spec differ in contents"
+
+echo "spec: an inline input equal to the spec passes, one the spec lacks is added"
+build spec-equal "${from_spec[@]}" SPEC="$spec" SECTION=net STATE_DIR_MODE=0750 HOMEPAGE=https://example.invalid \
+  CONFFILES="ci/fixtures/deb-from-dist/forge-demo.env  /etc/forge-demo/ 0640
+ci/fixtures/deb-from-dist/forge-demo.toml /etc/forge-demo/ 0640 root:forge-demo
+"
+expect_ok spec-equal
+[ "$(field Homepage)" = https://example.invalid ] || fail "an inline input the spec lacks was dropped"
+[ "$(field Section)" = net ] || fail "spec-equal Section is '$(field Section)'"
+
+echo "spec: app and the booleans come from it too"
+printf 'app: ops\ndescription: from a spec\nmaintainer: forge test <noreply@example.invalid>\ninclude-docs: false\nlibc-depends: false\nhomepage:\n' \
+  >"${work}/plain.yml"
+build spec-plain DESCRIPTION="" MAINTAINER="" APP="" SPEC="${work}/plain.yml"
+expect_ok spec-plain
+[ "$(basename "$deb")" = ops_1.2.3_amd64.deb ] || fail "spec-plain package is $(basename "$deb")"
+[ -z "$(field Depends)" ] || fail "the spec's libc-depends false still wrote Depends '$(field Depends)'"
+! contents | grep -q 'usr/share/doc' || fail "the spec's include-docs false still packaged docs"
+[ "$(field Section)" = utils ] || fail "a field in neither place lost its default: '$(field Section)'"
+
+echo "a bad spec, or an inline input that conflicts with it, fails before anything is built"
+build s1 "${from_spec[@]}" SPEC=ci/fixtures/deb-from-dist/missing.yml
+expect_error s1 "spec 'ci/fixtures/deb-from-dist/missing.yml' is not a file"
+build s2 "${from_spec[@]}" SECTION=utils
+expect_error s2 "'section' is 'utils' inline and 'net' in spec 'ci/fixtures/deb-from-dist/package.yml'; set it in one place."
+build s3 SPEC="$spec" MAINTAINER=""
+expect_error s3 "'description' is 'demo' inline and 'forge deb-from-dist spec fixture\nBuilt by"
+build s4 "${from_spec[@]}" STATE_DIR_MODE=0700
+expect_error s4 "'state-dir-mode' is '0700' inline and '0750' in spec"
+build s5 DESCRIPTION="" MAINTAINER="" SPEC="${work}/plain.yml" INCLUDE_DOCS=true
+expect_error s5 "'include-docs' is 'true' inline and 'false' in spec"
+build s6 DESCRIPTION="" MAINTAINER="" SPEC="${work}/plain.yml" APP=other
+expect_error s6 "'app' is 'other' inline and 'ops' in spec"
+printf 'description: x\nversion: 1.0\n' >"${work}/s7.yml"
+build s7 SPEC="${work}/s7.yml"
+expect_error s7 "has the unknown key 'version'"
+printf 'descripton: typo\n' >"${work}/s8.yml"
+build s8 SPEC="${work}/s8.yml"
+expect_error s8 "has the unknown key 'descripton'"
+printf 'systemd-units:\n  - a.service\n' >"${work}/s9.yml"
+build s9 SPEC="${work}/s9.yml"
+expect_error s9 "'systemd-units' must be a single value"
+printf 'description: [unclosed\n' >"${work}/s10.yml"
+build s10 SPEC="${work}/s10.yml"
+expect_error s10 "is not valid YAML"
+printf -- '- description\n' >"${work}/s11.yml"
+build s11 SPEC="${work}/s11.yml"
+expect_error s11 "must be a mapping"
+printf 'section: net\n' >"${work}/s12.yml"
+build s12 DESCRIPTION="" SPEC="${work}/s12.yml"
+expect_error s12 "'description' is required (inline or in the spec)"
+printf 'conffiles: ci/fixtures/deb-from-dist/missing.env /etc/x\n' >"${work}/s13.yml"
+build s13 SPEC="${work}/s13.yml"
+expect_error s13 "is not a file"
+for e in s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13; do
   [ ! -d "${work}/out-${e}" ] || [ -z "$(ls -A "${work}/out-${e}")" ] || fail "${e} still built a package"
 done
 

@@ -7,6 +7,7 @@
 #   ARTIFACTS_DIR | TAG (+ REPOSITORY) | BINARY (+ ARCH, DOCS)   exactly one source
 #   VERSION  APP  PACKAGE  DESCRIPTION  MAINTAINER  SECTION  DEPENDS  HOMEPAGE
 #   TARGETS  INSTALL_PATH  INCLUDE_DOCS  OUTPUT_DIR  LIBC_DEPENDS
+#   SPEC   a YAML file holding the package's fields, shared by CI and the release
 #   Service mode, all optional: SOURCE_DIR  SYSTEMD_UNITS  CONFFILES  FILES  SYSTEM_USER
 #   STATE_DIR  STATE_DIR_MODE  PREINST_FRAGMENT  POSTINST_FRAGMENT  PRERM_FRAGMENT
 #   POSTRM_FRAGMENT
@@ -25,12 +26,75 @@ umask 022
 
 err() { echo "::error::deb-from-dist: $*" >&2; exit 1; }
 
+# --- Package spec -------------------------------------------------------------------------
+# One file in the caller's repository that says what the package is, so the release
+# (publish-deb-dist) and the CI job that tests the package build it from the same fields
+# instead of two `with:` blocks kept alike by hand. Its keys are the input names. Where
+# the binary comes from and which version it is (the source inputs, arch, version,
+# targets, docs, output-dir) belong to the run, not the package, and are not accepted.
+#
+# There is no precedence to remember: a field set inline and in the spec with different
+# values fails. An inline value left empty takes the spec's, and equal values pass.
+SPEC="${SPEC:-}"
+SOURCE_DIR="${SOURCE_DIR:-$PWD}"
+spec_keys=(app package-name description maintainer section depends homepage install-path
+  include-docs libc-depends systemd-units conffiles files system-user state-dir
+  state-dir-mode preinst-fragment postinst-fragment prerm-fragment postrm-fragment)
+
+# The environment variable an input arrives in: its name in capitals, bar package-name.
+spec_var() {
+  local v="${1^^}"
+  [ "$1" != package-name ] || v=PACKAGE
+  echo "${v//-/_}"
+}
+# A YAML `|` block ends in a newline a one-line value does not have.
+rtrim() { printf '%s' "${1%"${1##*[![:space:]]}"}"; }
+# For an error message: on one line.
+shown() { local s="$1"; printf '%s' "${s//$'\n'/\\n}"; }
+
+if [ -n "$SPEC" ]; then
+  spec_file="$SPEC"
+  [[ "$spec_file" == /* ]] || spec_file="${SOURCE_DIR}/${spec_file}"
+  [ -f "$spec_file" ] || err "spec '$SPEC' is not a file (relative paths resolve against '${SOURCE_DIR}')."
+  # Its expressions are not jq's, and not the Python yq's either.
+  { command -v yq >/dev/null && yq --version 2>/dev/null | grep -q mikefarah; } \
+    || err "'spec' needs yq (mikefarah/yq v4, on GitHub-hosted runners); install it or pass the fields inline."
+  spec_tag="$(yq -r 'tag' "$spec_file" 2>&1)" || err "spec '$SPEC' is not valid YAML: $(shown "$spec_tag")"
+  [ "$spec_tag" = '!!map' ] || err "spec '$SPEC' must be a mapping of input names to values."
+  mapfile -t spec_found < <(yq -r 'keys | .[]' "$spec_file")
+  # Every key first: a typo is reported as one, not as whatever conflict comes before it.
+  for key in "${spec_found[@]}"; do
+    known=false
+    for k in "${spec_keys[@]}"; do [ "$k" != "$key" ] || known=true; done
+    $known || err "spec '$SPEC' has the unknown key '${key}'. It takes the package's fields (${spec_keys[*]}); the source, arch, version and targets are the step's own inputs."
+  done
+  for key in "${spec_found[@]}"; do
+    tag="$(K="$key" yq -r '.[strenv(K)] | tag' "$spec_file")"
+    case "$tag" in
+      '!!null') continue ;;
+      '!!str'|'!!int'|'!!float'|'!!bool') ;;
+      *) err "spec '$SPEC': '${key}' must be a single value, as the input is (a | block for several lines), not a list or a mapping." ;;
+    esac
+    # yq prints a scalar as it is written in the file, so 0750 stays 0750.
+    value="$(rtrim "$(K="$key" yq -r '.[strenv(K)]' "$spec_file")")"
+    var="$(spec_var "$key")"
+    inline="$(rtrim "${!var:-}")"
+    if [ -z "$inline" ]; then
+      printf -v "$var" '%s' "$value"
+    elif [ "$inline" != "$value" ]; then
+      err "'${key}' is '$(shown "$inline")' inline and '$(shown "$value")' in spec '$SPEC'; set it in one place."
+    fi
+  done
+fi
+
 ARTIFACTS_DIR="${ARTIFACTS_DIR:-}"
 TAG="${TAG:-}"
 BINARY="${BINARY:-}"
 ARCH="${ARCH:-}"
 DOCS="${DOCS:-}"
 VERSION="${VERSION:-}"
+DESCRIPTION="${DESCRIPTION:-}"
+MAINTAINER="${MAINTAINER:-}"
 APP="${APP:-}"
 PACKAGE="${PACKAGE:-$APP}"
 SECTION="${SECTION:-utils}"
@@ -41,7 +105,6 @@ INSTALL_PATH="${INSTALL_PATH:-/usr/bin}"
 INCLUDE_DOCS="${INCLUDE_DOCS:-true}"
 OUTPUT_DIR="${OUTPUT_DIR:?}"
 LIBC_DEPENDS="${LIBC_DEPENDS:-true}"
-SOURCE_DIR="${SOURCE_DIR:-$PWD}"
 SYSTEMD_UNITS="${SYSTEMD_UNITS:-}"
 CONFFILES="${CONFFILES:-}"
 FILES="${FILES:-}"
@@ -53,9 +116,13 @@ POSTINST_FRAGMENT="${POSTINST_FRAGMENT:-}"
 PRERM_FRAGMENT="${PRERM_FRAGMENT:-}"
 POSTRM_FRAGMENT="${POSTRM_FRAGMENT:-}"
 
-[ -n "$APP" ] || err "'app' is required."
-[ -n "${DESCRIPTION//[[:space:]]/}" ] || err "'description' is required."
-[ -n "${MAINTAINER//[[:space:]]/}" ] || err "'maintainer' is required."
+[ -n "$APP" ] || err "'app' is required (inline or in the spec)."
+[ -n "${DESCRIPTION//[[:space:]]/}" ] || err "'description' is required (inline or in the spec)."
+[ -n "${MAINTAINER//[[:space:]]/}" ] || err "'maintainer' is required (inline or in the spec)."
+case "$INCLUDE_DOCS" in
+  true|false) ;;
+  *) err "'include-docs' must be true or false, got '$INCLUDE_DOCS'." ;;
+esac
 [[ "$PACKAGE" =~ ^[a-z0-9][a-z0-9+.-]+$ ]] || err "'$PACKAGE' is not a valid Debian package name."
 [[ "$INSTALL_PATH" == /* ]] || err "'install-path' must be absolute, got '$INSTALL_PATH'."
 # `..` would climb out of the staging tree and write onto the runner itself.

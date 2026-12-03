@@ -23,23 +23,38 @@ on:
         type: string
         required: false
         default: ""
+      spec:
+        description: >-
+          A YAML file in the caller's repository holding the package's fields (description,
+          maintainer, section, depends, the service-mode inputs, ...) under their input
+          names: the one the CI job that tests the package also builds from. An input
+          set here and in the spec with different values fails the job. See
+          docs/consuming.md, "One spec for CI and the release".
+        type: string
+        required: false
+        default: ""
       package-name:
         description: Debian package name. Defaults to the app name.
         type: string
         required: false
         default: ""
       description:
-        description: Control-file Description. The first line is the synopsis.
-        type: string
-        required: true
-      maintainer:
-        description: Control-file Maintainer, e.g. `Name <email>`.
-        type: string
-        required: true
-      section:
+        description: Control-file Description. The first line is the synopsis. Required, here or in `spec`.
         type: string
         required: false
-        default: utils
+        default: ""
+      maintainer:
+        description: Control-file Maintainer, e.g. `Name <email>`. Required, here or in `spec`.
+        type: string
+        required: false
+        default: ""
+      # Empty, not the default itself: deb-from-dist applies it (utils, /usr/bin, 0750),
+      # and has to tell an input left out from one that conflicts with the spec.
+      section:
+        description: Control-file Section. Default `utils`.
+        type: string
+        required: false
+        default: ""
       depends:
         type: string
         required: false
@@ -49,11 +64,15 @@ on:
         required: false
         default: ""
       install-path:
+        description: Directory the binary is installed into. Default `/usr/bin`.
         type: string
         required: false
-        default: /usr/bin
+        default: ""
       include-docs:
-        description: Install the archive's LICENSE* and README* under /usr/share/doc/<package>/.
+        description: >-
+          Install the archive's LICENSE* and README* under /usr/share/doc/<package>/. A
+          boolean cannot be left unset, so with `spec` the default `true` defers to the
+          spec's value, and `false` here against `true` in the spec fails.
         type: boolean
         required: false
         default: true
@@ -63,7 +82,9 @@ on:
         required: false
         default: ""
       libc-depends:
-        description: Add `libc6 (>= X)` to Depends from the binary's newest GLIBC_ symbol.
+        description: >-
+          Add `libc6 (>= X)` to Depends from the binary's newest GLIBC_ symbol. With
+          `spec`, `true` defers to the spec's value, as for `include-docs`.
         type: boolean
         required: false
         default: true
@@ -96,9 +117,10 @@ on:
         required: false
         default: ""
       state-dir-mode:
+        description: Mode of `state-dir`. Default `0750`.
         type: string
         required: false
-        default: "0750"
+        default: ""
       preinst-fragment:
         description: Path to a sh fragment that becomes the preinst.
         type: string
@@ -220,10 +242,10 @@ jobs:
           } >>"$GITHUB_OUTPUT"
 
       # Service mode packages files from the caller's repository (the unit, /etc files,
-      # fragments), at the commit being released. Before the forge checkout: a checkout
-      # into the workspace root would clean .forge away.
+      # fragments), at the commit being released, and the spec is one of its files too.
+      # Before the forge checkout: a checkout into the workspace root would clean .forge away.
       - name: Check out the packaging files
-        if: ${{ inputs.systemd-units != '' || inputs.conffiles != '' || inputs.files != '' || inputs.preinst-fragment != '' || inputs.postinst-fragment != '' || inputs.prerm-fragment != '' || inputs.postrm-fragment != '' }}
+        if: ${{ inputs.spec != '' || inputs.systemd-units != '' || inputs.conffiles != '' || inputs.files != '' || inputs.preinst-fragment != '' || inputs.postinst-fragment != '' || inputs.prerm-fragment != '' || inputs.postrm-fragment != '' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -255,6 +277,7 @@ jobs:
           artifacts-dir: ${{ runner.temp }}/dist-artifacts
           version: ${{ steps.plan.outputs.version }}
           app: ${{ steps.plan.outputs.app }}
+          spec: ${{ inputs.spec }}
           package-name: ${{ inputs.package-name }}
           description: ${{ inputs.description }}
           maintainer: ${{ inputs.maintainer }}
@@ -262,9 +285,11 @@ jobs:
           depends: ${{ inputs.depends }}
           homepage: ${{ inputs.homepage }}
           install-path: ${{ inputs.install-path }}
-          include-docs: ${{ inputs.include-docs }}
+          # true is passed as "not set": it is the default, so it cannot be told from an
+          # input left out, and must not read as a conflict with a spec that says false.
+          include-docs: ${{ !inputs.include-docs && 'false' || '' }}
           targets: ${{ inputs.targets }}
-          libc-depends: ${{ inputs.libc-depends }}
+          libc-depends: ${{ !inputs.libc-depends && 'false' || '' }}
           systemd-units: ${{ inputs.systemd-units }}
           conffiles: ${{ inputs.conffiles }}
           files: ${{ inputs.files }}
@@ -289,7 +314,7 @@ jobs:
         uses: ./.forge/actions/apt-pool-push
         with:
           debs: ${{ steps.deb.outputs.debs }}
-          package-name: ${{ inputs.package-name || steps.plan.outputs.app }}
+          package-name: ${{ steps.deb.outputs.package }}
           version: ${{ steps.deb.outputs.version }}
           apt-repository: ${{ inputs.apt-repository }}
           pool-path: ${{ inputs.pool-path }}

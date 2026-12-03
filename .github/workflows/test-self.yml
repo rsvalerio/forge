@@ -106,7 +106,7 @@ jobs:
 
   # The shell tests need ops, cocogitto (the cog-bump test bumps throwaway repositories
   # with the real cog, at mise.toml's pin) and what the runner image ships (git, dpkg-deb,
-  # readelf, cargo); the move-major-tag test stubs `gh` itself.
+  # readelf, cargo, and yq, which is the one a consumer's deb-from-dist `spec` is read with); the move-major-tag test stubs `gh` itself.
   qa:
     name: ops qa
     needs: changes
@@ -794,6 +794,54 @@ jobs:
         if: steps.badarch.outcome != 'failure'
         run: |
           echo "::error::deb-from-dist accepted arch riscv64"
+          exit 1
+
+      # The package spec: the fields come from ci/fixtures/deb-from-dist/package.yml, the
+      # way a consumer's CI job and its publish-deb-dist wrapper both name one file.
+      - name: Package from a spec
+        id: spec
+        uses: ./actions/deb-from-dist
+        with:
+          binary: /usr/bin/true
+          arch: amd64
+          version: 0.0.0~ci
+          app: forge-true
+          spec: ci/fixtures/deb-from-dist/package.yml
+          output-dir: ${{ runner.temp }}/spec
+
+      - name: The spec's fields are the package's
+        env:
+          DEB: ${{ steps.spec.outputs.debs }}
+          PACKAGE: ${{ steps.spec.outputs.package }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          dpkg-deb --info "$DEB"
+          [ "$PACKAGE" = forge-demo ] || fail "package output is '$PACKAGE'"
+          [ "$(basename "$DEB")" = "forge-demo_0.0.0~ci_amd64.deb" ] || fail "built $(basename "$DEB")"
+          [ "$(dpkg-deb --field "$DEB" Section)" = net ] || fail "Section is not the spec's"
+          dpkg-deb --field "$DEB" Depends | grep -q 'adduser, ca-certificates$' || fail "Depends is not the spec's"
+          dpkg-deb --ctrl-tarfile "$DEB" | tar -xO ./conffiles | grep -qx /etc/forge-demo/forge-demo.toml \
+            || fail "the spec's conffiles are not in the package"
+          dpkg-deb --contents "$DEB" | grep -q ' \./usr/bin/forge-true$' || fail "the inline app is not the binary's name"
+
+      - name: An inline input that conflicts with the spec is rejected
+        id: conflict
+        continue-on-error: true
+        uses: ./actions/deb-from-dist
+        with:
+          binary: /usr/bin/true
+          arch: amd64
+          version: 0.0.0~ci
+          app: forge-true
+          spec: ci/fixtures/deb-from-dist/package.yml
+          section: utils
+          output-dir: ${{ runner.temp }}/conflict
+
+      - name: Assert the conflict failed the step
+        if: steps.conflict.outcome != 'failure'
+        run: |
+          echo "::error::deb-from-dist accepted section utils against the spec's net"
           exit 1
 
       - name: An unmappable target is rejected

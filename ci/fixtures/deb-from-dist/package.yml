@@ -1,0 +1,21 @@
+# A package spec, as a consumer keeps one in its repository (docs/consuming.md, "One spec
+# for CI and the release"): the fields of the forge-demo service package, under
+# deb-from-dist's input names. deb-from-dist.test.sh and test-self build from it.
+package-name: forge-demo
+description: |
+  forge deb-from-dist spec fixture
+  Built by forge's tests from ci/fixtures/deb-from-dist/package.yml.
+
+  Never published.
+maintainer: forge test-self <noreply@example.invalid>
+section: net
+depends: ca-certificates
+systemd-units: ci/fixtures/deb-from-dist/forge-demo.service
+conffiles: |
+  ci/fixtures/deb-from-dist/forge-demo.env  /etc/forge-demo/ 0640
+  ci/fixtures/deb-from-dist/forge-demo.toml /etc/forge-demo/ 0640 root:forge-demo
+files: ci/fixtures/deb-from-dist/forge-demo.toml /usr/share/doc/forge-demo/forge-demo.toml.example
+system-user: forge-demo
+state-dir: /var/lib/forge-demo
+state-dir-mode: 0750
+postinst-fragment: ci/fixtures/deb-from-dist/postinst.sh

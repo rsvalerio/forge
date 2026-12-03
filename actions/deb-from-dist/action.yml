@@ -4,6 +4,7 @@ description: >-
   verifying each tarball against its .sha256 sidecar first, or package one locally
   built binary (CI's cargo build); optionally as a service
   package (systemd unit, conffiles, system user, state dir, generated maintainer scripts).
+  The package's fields can come from a spec file that CI and the release share.
   Needs no compile, Docker or Rust toolchain. The output feeds straight into apt-pool-push.
 
 # cargo-dist already ships finished linux-gnu binaries. Wrapping one in a .deb is an unpack,
@@ -11,6 +12,10 @@ description: >-
 # deb/Makefiles do by hand. Only glibc targets are packaged: the apt repository serves
 # Debian and Ubuntu.
 
+# The inputs a spec can also give (section, install-path, include-docs, libc-depends,
+# state-dir-mode among them) default to empty here and get their default in
+# deb-from-dist.sh: an input left out must look different from one set, or the spec's
+# value could never be told from a conflict with it.
 inputs:
   artifacts-dir:
     description: >-
@@ -63,23 +68,41 @@ inputs:
       publish job takes it from the plan) and with `binary`. Defaults to the tag with `tag`.
     required: false
     default: ""
+  spec:
+    description: >-
+      A YAML file, relative to `source-dir`, holding the package's fields under the input
+      names: app, package-name, description, maintainer, section, depends, homepage,
+      install-path, include-docs, libc-depends and every service-mode input. One file
+      for the release (publish-deb-dist) and the CI job that tests the package. An input
+      left empty here takes the spec's value; one set here and in the spec with different
+      values fails the step, as does a key the spec does not take. Needs yq (mikefarah v4).
+      docs/consuming.md ("One spec for CI and the release") has the details.
+    required: false
+    default: ""
   app:
-    description: Binary and archive name, e.g. `ops` for ops-x86_64-unknown-linux-gnu.tar.gz.
-    required: true
+    description: >-
+      Binary and archive name, e.g. `ops` for ops-x86_64-unknown-linux-gnu.tar.gz.
+      Required, here or in `spec`.
+    required: false
+    default: ""
   package-name:
     description: Debian package name. Defaults to `app`.
     required: false
     default: ""
   description:
-    description: Control-file Description. The first line is the synopsis; further lines become the extended description.
-    required: true
-  maintainer:
-    description: Control-file Maintainer, e.g. `Name <email>`.
-    required: true
-  section:
-    description: Control-file Section.
+    description: >-
+      Control-file Description. The first line is the synopsis; further lines become the
+      extended description. Required, here or in `spec`.
     required: false
-    default: utils
+    default: ""
+  maintainer:
+    description: Control-file Maintainer, e.g. `Name <email>`. Required, here or in `spec`.
+    required: false
+    default: ""
+  section:
+    description: Control-file Section. Default `utils`.
+    required: false
+    default: ""
   depends:
     description: Control-file Depends. Empty omits the field.
     required: false
@@ -96,13 +119,13 @@ inputs:
     required: false
     default: ""
   install-path:
-    description: Directory the binary is installed into.
+    description: Directory the binary is installed into. Default `/usr/bin`.
     required: false
-    default: /usr/bin
+    default: ""
   include-docs:
-    description: Install the archive's LICENSE* and README* (with `binary`, the `docs` files) under /usr/share/doc/<package>/.
+    description: Install the archive's LICENSE* and README* (with `binary`, the `docs` files) under /usr/share/doc/<package>/. Default `true`.
     required: false
-    default: "true"
+    default: ""
   output-dir:
     description: Directory to write the .debs into. Defaults to a directory under RUNNER_TEMP.
     required: false
@@ -111,9 +134,9 @@ inputs:
     description: >-
       Add `libc6 (>= X)` to Depends, X being the newest GLIBC_ symbol version the binary
       uses (read with readelf, per architecture). Skipped for a binary with no GLIBC_
-      symbols, and when `depends` already names libc6. `false` turns it off.
+      symbols, and when `depends` already names libc6. `false` turns it off. Default `true`.
     required: false
-    default: "true"
+    default: ""
 
   # Service mode. All optional; with none set the package is the binary and docs alone,
   # with no maintainer scripts. docs/consuming.md ("Service packages") has the details.
@@ -160,9 +183,9 @@ inputs:
     required: false
     default: ""
   state-dir-mode:
-    description: Mode of `state-dir`.
+    description: Mode of `state-dir`. Default `0750`.
     required: false
-    default: "0750"
+    default: ""
   preinst-fragment:
     description: >-
       Path to a POSIX sh fragment that becomes the package's preinst. The fragments run
@@ -192,6 +215,9 @@ outputs:
   version:
     description: The package version, with any leading `v` stripped.
     value: ${{ steps.build.outputs.version }}
+  package:
+    description: The Debian package name, as built (from `package-name`, `app` or the spec).
+    value: ${{ steps.build.outputs.package }}
 
 runs:
   using: composite
@@ -209,7 +235,8 @@ runs:
         GH_TOKEN: ${{ inputs.token }}
         VERSION: ${{ inputs.version }}
         APP: ${{ inputs.app }}
-        PACKAGE: ${{ inputs.package-name || inputs.app }}
+        SPEC: ${{ inputs.spec }}
+        PACKAGE: ${{ inputs.package-name }}
         DESCRIPTION: ${{ inputs.description }}
         MAINTAINER: ${{ inputs.maintainer }}
         SECTION: ${{ inputs.section }}
@@ -235,8 +262,11 @@ runs:
         set -euo pipefail
         debs="$("${GITHUB_ACTION_PATH}/deb-from-dist.sh")"
         version="${VERSION:-$TAG}"
+        # From the package itself: the name may have come from the spec.
+        package="$(dpkg-deb --field "$(head -n 1 <<<"$debs")" Package)"
         {
           echo "version=${version#v}"
+          echo "package=${package}"
           echo "debs<<__DEBS__"
           echo "$debs"
           echo "__DEBS__"

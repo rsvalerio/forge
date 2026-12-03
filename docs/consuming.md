@@ -891,8 +891,12 @@ the job built itself, which is how CI builds the package it tests
   install where the binary could not run. A binary with no `GLIBC_` symbols gets none, a
   `depends` that already names `libc6` is kept as written, and `libc-depends: false`
   turns it off.
+- **Spec.** `spec` names a YAML file that holds these fields instead, so that CI and the
+  release build from one description of the package; see
+  [One spec for CI and the release](#one-spec-for-ci-and-the-release).
 - **Outputs.** `debs` holds the built files' absolute paths, one per line, which is exactly
-  what `apt-pool-push`'s `debs` takes. `version` is the package version.
+  what `apt-pool-push`'s `debs` takes. `version` is the package version and `package`
+  the package name.
 
 ### A locally built binary
 
@@ -1002,6 +1006,86 @@ is checked with `sh -n` before the package is built.
           state-dir: /var/lib/valycheck
 ```
 
+### One spec for CI and the release
+
+A service package is built twice: by the release, through the
+[`publish-deb-dist`](#publish-deb-dist) wrapper, and by the CI job that tests it with
+[`deb-service-smoke`](#deb-service-smoke). Written as two `with:` blocks, the fields
+have to be changed in both places, and a change made in one means CI tests a package
+the release does not ship. `spec` names one file in your repository that both read:
+
+```yaml
+# packaging/deb/package.yml
+description: |
+  Self-hosted uptime monitor
+  valycheck checks HTTP(S), TCP, DNS, ... targets on a schedule.
+
+  This package installs it as the valycheck systemd service, run by the
+  valycheck system user, with its settings in /etc/valycheck.
+maintainer: Rodrigo Valeri <rsvalerio@users.noreply.github.com>
+homepage: https://github.com/valycorp/valycheck
+section: net
+depends: ca-certificates
+systemd-units: packaging/deb/valycheck.service
+conffiles: |
+  packaging/deb/valycheck.env  /etc/valycheck/ 0640
+  packaging/deb/valycheck.toml /etc/valycheck/ 0640 root:valycheck
+files: examples/valycheck.toml /usr/share/doc/valycheck/valycheck.toml.example
+system-user: valycheck
+state-dir: /var/lib/valycheck
+```
+
+The release wrapper and the CI step then say only where the binary comes from:
+
+```yaml
+    # .github/workflows/publish-deb-dist.yml
+    uses: rsvalerio/forge/.github/workflows/publish-deb-dist.yml@v1
+    with:
+      plan: ${{ inputs.plan }}
+      spec: packaging/deb/package.yml
+```
+
+```yaml
+      # .github/workflows/ci.yml
+      - id: deb
+        uses: rsvalerio/forge/actions/deb-from-dist@v1
+        with:
+          binary: target/dist/valycheck
+          arch: amd64
+          version: 0.0.0~ci
+          app: valycheck
+          spec: packaging/deb/package.yml
+```
+
+- **Keys** are the input names, with the values the inputs take, so an existing `with:`
+  block moves over as it is: `app`, `package-name`, `description`, `maintainer`,
+  `section`, `depends`, `homepage`, `install-path`, `include-docs`, `libc-depends` and
+  every [service-mode](#service-packages) input. Each value is a single scalar, with a
+  `|` block where the input takes several lines; a list or a mapping fails the step.
+- **What is not in it** is what belongs to one run and not to the package: the source
+  (`artifacts-dir`, `tag`, `binary`), `arch`, `version`, `targets`, `docs`,
+  `output-dir` and `source-dir`. Any key the spec does not take fails the step, so a
+  misspelt one is not silently ignored.
+- **Paths.** `spec` is relative to `source-dir` (your checkout), and so are the paths
+  inside it, exactly as when they are written inline.
+- **No precedence.** An input left out takes the spec's value. An input set inline to
+  the value the spec has passes. One set inline to a different value fails the step,
+  naming the input and both values: there is no rule for which one wins, because either
+  rule would let CI and the release drift apart again. A field the spec does not have
+  can still be given inline. `description`, `maintainer` and `app` are required from
+  one of the two.
+- **`app`** may be in the spec. `publish-deb-dist` always passes the app it read from
+  the dist plan, so a spec that names another app fails there.
+- **Booleans in `publish-deb-dist`.** A reusable workflow's boolean input cannot be left
+  unset, so its `include-docs` and `libc-depends` (default `true`) cannot tell "left
+  out" from "set to `true`". With a spec, `true` there defers to the spec's value, and
+  `false` there against `true` in the spec fails as a conflict. Set these two in the
+  spec, not in the wrapper. In `deb-from-dist` itself they are strings and follow the
+  rule above.
+- **yq.** The spec is read with [yq](https://github.com/mikefarah/yq) v4, which
+  GitHub-hosted runners ship. A self-hosted runner without it fails the step with a
+  message saying so.
+
 ---
 
 ## deb-service-smoke
@@ -1013,8 +1097,9 @@ release. It runs as a step after the package is built, so the job keeps its own 
 steps and adds only what is specific to the application.
 
 The whole job: build the binary with the profile the release uses, package it with
-[`deb-from-dist`](#a-locally-built-binary) from the same inputs as the release's
-`publish-deb-dist` wrapper, then test that package.
+[`deb-from-dist`](#a-locally-built-binary) from the
+[spec](#one-spec-for-ci-and-the-release) the release's `publish-deb-dist` wrapper also
+names, then test that package.
 
 ```yaml
   deb:
@@ -1034,17 +1119,8 @@ The whole job: build the binary with the profile the release uses, package it wi
           arch: amd64
           version: 0.0.0~ci
           app: valycheck
-          section: net
-          depends: ca-certificates
-          description: Self-hosted uptime monitor
-          maintainer: Rodrigo Valeri <rsvalerio@users.noreply.github.com>
-          systemd-units: packaging/deb/valycheck.service
-          conffiles: |
-            packaging/deb/valycheck.env  /etc/valycheck/ 0640
-            packaging/deb/valycheck.toml /etc/valycheck/ 0640 root:valycheck
-          files: examples/valycheck.toml /usr/share/doc/valycheck/valycheck.toml.example
-          system-user: valycheck
-          state-dir: /var/lib/valycheck
+          # The unit, conffiles, user and state directory: the file the release reads.
+          spec: packaging/deb/package.yml
       - uses: rsvalerio/forge/actions/deb-service-smoke@v1
         with:
           deb: ${{ steps.deb.outputs.debs }}
@@ -1189,16 +1265,20 @@ does not ship a prerelease to apt users.
 
 `dry-run`, `apt-repository` and `pool-path` behave as in `apt-pool-push`. The control
 metadata inputs (`description`, `maintainer`, `section`, `depends`, `homepage`,
-`install-path`, `include-docs`), `targets`, `libc-depends` and the
-[service-mode](#service-packages) inputs are passed through to `deb-from-dist`.
+`install-path`, `include-docs`), `targets`, `libc-depends`, the
+[service-mode](#service-packages) inputs and `spec` are passed through to
+`deb-from-dist`. `description` and `maintainer` are required from the wrapper or from
+the spec.
 
-**A service package.** If any service-mode input names a file (`systemd-units`,
-`conffiles`, `files` or a fragment), the job first checks out your repository at the
-commit being released, and the paths are relative to it. This replaces a hand-written
+**A service package.** If `spec` is set or any service-mode input names a file
+(`systemd-units`, `conffiles`, `files` or a fragment), the job first checks out your
+repository at the commit being released, and the paths are relative to it. This replaces a hand-written
 `publish-deb.yml` plus `packaging/deb/build.sh`. For valycheck, the wrapper's job
 becomes the following, and `packaging/deb` keeps only the unit and the two `/etc`
 files. `build.sh`, `control.in`, `conffiles`, `postinst`, `prerm` and `postrm` are
-all generated now:
+all generated now. The package's fields live in
+[`packaging/deb/package.yml`](#one-spec-for-ci-and-the-release), which the CI job that
+[tests the package](#deb-service-smoke) reads too:
 
 ```yaml
 jobs:
@@ -1206,27 +1286,14 @@ jobs:
     uses: rsvalerio/forge/.github/workflows/publish-deb-dist.yml@v1
     with:
       plan: ${{ inputs.plan }}
-      description: |
-        Self-hosted uptime monitor
-        valycheck checks HTTP(S), TCP, DNS, ... targets on a schedule.
-
-        This package installs it as the valycheck systemd service, run by the
-        valycheck system user, with its settings in /etc/valycheck.
-      maintainer: Rodrigo Valeri <rsvalerio@users.noreply.github.com>
-      homepage: https://github.com/valycorp/valycheck
-      section: net
-      depends: ca-certificates
+      spec: packaging/deb/package.yml
       runs-on: ubuntu-24.04
-      systemd-units: packaging/deb/valycheck.service
-      conffiles: |
-        packaging/deb/valycheck.env  /etc/valycheck/ 0640
-        packaging/deb/valycheck.toml /etc/valycheck/ 0640 root:valycheck
-      files: examples/valycheck.toml /usr/share/doc/valycheck/valycheck.toml.example
-      system-user: valycheck
-      state-dir: /var/lib/valycheck
     secrets:
       GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
 ```
+
+The same fields can still be written in the wrapper's `with:` instead of a spec; a job
+that builds the package anywhere else then has to repeat them.
 
 ---
 
