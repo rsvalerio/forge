@@ -1,7 +1,8 @@
 name: deb from dist
 description: >-
   Repackage cargo-dist's linux-gnu release tarballs into one .deb per architecture,
-  verifying each tarball against its .sha256 sidecar first, optionally as a service
+  verifying each tarball against its .sha256 sidecar first, or package one locally
+  built binary (CI's cargo build); optionally as a service
   package (systemd unit, conffiles, system user, state dir, generated maintainer scripts).
   Needs no compile, Docker or Rust toolchain. The output feeds straight into apt-pool-push.
 
@@ -16,13 +17,36 @@ inputs:
       Directory holding the dist tarballs and their .sha256 files, as filled by
       actions/download-artifact with pattern artifacts-* and merge-multiple. This is the
       mode a dist custom publish job needs: it runs before `announce` creates the GitHub
-      Release. Pass this or `tag`, not both.
+      Release. Pass exactly one of this, `tag` and `binary`.
     required: false
     default: ""
   tag:
     description: >-
       Download the tarballs from this existing GitHub Release instead (backfills, manual
-      runs). Pass this or `artifacts-dir`, not both.
+      runs). Pass exactly one of this, `artifacts-dir` and `binary`.
+    required: false
+    default: ""
+  binary:
+    description: >-
+      Package this locally built binary instead of a dist tarball, e.g.
+      `target/release/<app>` in a CI job that tests the package before any release.
+      Relative to `source-dir`. It is installed as `app`, whatever the file is called.
+      Needs `arch` and `version`; there is no archive, so no checksum is verified. Pass
+      exactly one of this, `artifacts-dir` and `tag`.
+    required: false
+    default: ""
+  arch:
+    description: >-
+      Architecture of `binary`: `amd64` or `arm64`, or its target triple
+      (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`). Anything else fails
+      the step. Only with `binary`.
+    required: false
+    default: ""
+  docs:
+    description: >-
+      Files to install under /usr/share/doc/<package>/ with `binary`, space-, comma- or
+      newline-separated, relative to `source-dir`. Default: `source-dir`'s LICENSE* and
+      README*, which is what dist puts in its tarballs. Only with `binary`.
     required: false
     default: ""
   repository:
@@ -36,7 +60,7 @@ inputs:
   version:
     description: >-
       Package version; a leading `v` is stripped. Required with `artifacts-dir` (a dist
-      publish job takes it from the plan). Defaults to the tag with `tag`.
+      publish job takes it from the plan) and with `binary`. Defaults to the tag with `tag`.
     required: false
     default: ""
   app:
@@ -68,7 +92,7 @@ inputs:
     description: >-
       Space-, comma- or newline-separated dist target triples to package. Default: every
       <app>-*-unknown-linux-gnu tarball present. A triple with no Debian architecture
-      mapping fails the step.
+      mapping fails the step. Not with `binary`, which builds the one package `arch` names.
     required: false
     default: ""
   install-path:
@@ -76,7 +100,7 @@ inputs:
     required: false
     default: /usr/bin
   include-docs:
-    description: Install the archive's LICENSE* and README* under /usr/share/doc/<package>/.
+    description: Install the archive's LICENSE* and README* (with `binary`, the `docs` files) under /usr/share/doc/<package>/.
     required: false
     default: "true"
   output-dir:
@@ -95,7 +119,8 @@ inputs:
   # with no maintainer scripts. docs/consuming.md ("Service packages") has the details.
   source-dir:
     description: >-
-      Directory the relative paths in the service-mode inputs below resolve against.
+      Directory the relative paths in `binary`, `docs` and the service-mode inputs below
+      resolve against.
       Defaults to the workspace (the caller's checkout).
     required: false
     default: ""
@@ -171,12 +196,15 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Build .debs from dist tarballs
+    - name: Build .debs
       id: build
       shell: bash
       env:
         ARTIFACTS_DIR: ${{ inputs.artifacts-dir }}
         TAG: ${{ inputs.tag }}
+        BINARY: ${{ inputs.binary }}
+        ARCH: ${{ inputs.arch }}
+        DOCS: ${{ inputs.docs }}
         REPOSITORY: ${{ inputs.repository }}
         GH_TOKEN: ${{ inputs.token }}
         VERSION: ${{ inputs.version }}

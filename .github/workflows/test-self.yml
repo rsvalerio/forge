@@ -744,6 +744,58 @@ jobs:
           [ ! -e /etc/forge-demo ] || fail "purge left /etc/forge-demo"
           getent passwd forge-demo >/dev/null || fail "purge deleted the user (Debian policy keeps it)"
 
+      # The binary source, as a consumer's CI uses it: a binary built in the job (here the
+      # runner's own `true`, a glibc ELF), no tarball and no .sha256. LICENSE and README.md
+      # come from the checkout, as dist would have put them in an archive.
+      - name: Package a locally built binary
+        id: binary
+        uses: ./actions/deb-from-dist
+        with:
+          binary: /usr/bin/true
+          arch: amd64
+          version: 0.0.0~ci
+          app: forge-true
+          description: forge test-self binary-source build; not published.
+          maintainer: forge test-self <noreply@example.invalid>
+          output-dir: ${{ runner.temp }}/binary
+
+      - name: The binary package installs and runs
+        env:
+          DEB: ${{ steps.binary.outputs.debs }}
+          VERSION: ${{ steps.binary.outputs.version }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          [ "$VERSION" = "0.0.0~ci" ] || fail "version output is '$VERSION'"
+          [ "$(basename "$DEB")" = "forge-true_0.0.0~ci_amd64.deb" ] || fail "built $(basename "$DEB")"
+          dpkg-deb --info "$DEB"
+          dpkg-deb --contents "$DEB" | tee "$RUNNER_TEMP/binary.contents"
+          dpkg-deb --field "$DEB" Depends | grep -q 'libc6 (>= ' || fail "no derived libc6 Depends"
+          grep -q ' \./usr/share/doc/forge-true/LICENSE$' "$RUNNER_TEMP/binary.contents" \
+            || fail "the checkout's LICENSE is not packaged"
+          sudo apt-get install -y "$DEB"
+          /usr/bin/forge-true
+          sudo apt-get purge -y forge-true
+
+      - name: An unsupported arch is rejected
+        id: badarch
+        continue-on-error: true
+        uses: ./actions/deb-from-dist
+        with:
+          binary: /usr/bin/true
+          arch: riscv64
+          version: 0.0.0~ci
+          app: forge-true
+          description: never built
+          maintainer: forge test-self <noreply@example.invalid>
+          output-dir: ${{ runner.temp }}/badarch
+
+      - name: Assert the unsupported arch failed the step
+        if: steps.badarch.outcome != 'failure'
+        run: |
+          echo "::error::deb-from-dist accepted arch riscv64"
+          exit 1
+
       - name: An unmappable target is rejected
         id: unmappable
         continue-on-error: true

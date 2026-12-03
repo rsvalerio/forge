@@ -32,7 +32,7 @@ actions/                      # composite actions — step-level, run inside the
   mint-app-token/             #   App tokens with mandatory least-privilege scoping
   app-bot-identity/           #   resolve ${APP_SLUG}[bot] and configure git
   apt-pool-push/              #   commit .debs to the apt pool in one commit, with retention
-  deb-from-dist/              #   repackage cargo-dist linux-gnu tarballs into per-arch .debs
+  deb-from-dist/              #   cargo-dist linux-gnu tarballs, or a local binary, into per-arch .debs
   deb-service-smoke/          #   install, start, reload, upgrade and purge a service .deb
   move-major-tag/             #   repoint the moving major tag (v1), never across a major
   cog-bump/                   #   bump.yml's `cog bump --auto`: nothing to release vs a failure

@@ -3,8 +3,8 @@
 # around a real glibc ELF (the runner's own 'true') with its .sha256 sidecar. Covers the
 # plain package (unchanged: no maintainer scripts), the libc6 Depends read from the
 # binary, service mode (unit, conffiles, extra files, user, state dir, fragments) and
-# the generated maintainer scripts run against stubs. Needs dpkg-deb and readelf, no
-# network and no root.
+# the generated maintainer scripts run against stubs, and the binary source (a locally
+# built binary in place of a tarball). Needs dpkg-deb and readelf, no network and no root.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -181,6 +181,97 @@ build preinst PREINST_FRAGMENT=ci/fixtures/deb-from-dist/prerm.sh
 expect_ok preinst
 dpkg-deb --control "$deb" "${work}/preinst-control"
 [ -x "${work}/preinst-control/preinst" ] || fail "no preinst"
+
+# --- The binary source ----------------------------------------------------------------------
+# What a consumer's CI has: a binary cargo built, under another file name than the app's,
+# and a checkout with LICENSE and README.md. No tarball, no .sha256.
+src="${work}/checkout"
+mkdir -p "${src}/target/release" "${src}/docs"
+cp "$(type -P true)" "${src}/target/release/ops-built"
+echo "license" >"${src}/LICENSE"
+echo "readme" >"${src}/README.md"
+echo "notice" >"${src}/docs/NOTICE"
+# build's ARTIFACTS_DIR is emptied: the binary is the only source.
+binary=(ARTIFACTS_DIR="" SOURCE_DIR="$src" BINARY=target/release/ops-built)
+
+echo "binary source: the package a tarball of the same binary gives"
+build binary "${binary[@]}" ARCH=amd64
+expect_ok binary
+[ "$(basename "$deb")" = ops_1.2.3_amd64.deb ] || fail "binary package is $(basename "$deb")"
+[ "$(field Architecture)" = amd64 ] || fail "binary Architecture is '$(field Architecture)'"
+[ "$(field Depends)" = "libc6 (>= ${glibc})" ] || fail "binary Depends is '$(field Depends)'"
+listing="$(contents)"
+for want in \
+  '-rwxr-xr-x root/root .* \./usr/bin/ops$' \
+  '-rw-r--r-- root/root .* \./usr/share/doc/ops/LICENSE$' \
+  '-rw-r--r-- root/root .* \./usr/share/doc/ops/README\.md$'; do
+  grep -qE -- "$want" <<<"$listing" || fail "binary package has no entry matching '$want':
+$listing"
+done
+! grep -q 'ops-built' <<<"$listing" || fail "the binary kept its build name"
+dpkg-deb --control "$deb" "${work}/binary-control"
+members="$(find "${work}/binary-control" -mindepth 1 -printf '%f ')"
+[ "$members" = "control " ] || fail "binary source has control members $members"
+
+echo "binary source: arch as a target triple, an absolute path"
+build binary-arm "${binary[@]}" BINARY="${src}/target/release/ops-built" ARCH=aarch64-unknown-linux-gnu
+expect_ok binary-arm
+[ "$(basename "$deb")" = ops_1.2.3_arm64.deb ] || fail "arm64 binary package is $(basename "$deb")"
+[ "$(field Architecture)" = arm64 ] || fail "arm64 binary Architecture is '$(field Architecture)'"
+
+echo "binary source: docs replaces the default LICENSE* and README*"
+build binary-docs "${binary[@]}" ARCH=amd64 DOCS="docs/NOTICE, ${src}/README.md"
+expect_ok binary-docs
+listing="$(contents)"
+grep -q ' \./usr/share/doc/ops/NOTICE$' <<<"$listing" || fail "docs: no NOTICE"
+grep -q ' \./usr/share/doc/ops/README\.md$' <<<"$listing" || fail "docs: no README.md"
+! grep -q 'LICENSE' <<<"$listing" || fail "docs: the default LICENSE was still packaged"
+
+echo "binary source: include-docs false ships the binary alone"
+build binary-nodocs "${binary[@]}" ARCH=amd64 INCLUDE_DOCS=false
+expect_ok binary-nodocs
+! contents | grep -q 'usr/share/doc' || fail "include-docs false still packaged docs"
+
+echo "binary source: service mode"
+build binary-service "${binary[@]}" ARCH=amd64 PACKAGE=forge-demo SYSTEM_USER=forge-demo \
+  STATE_DIR=/var/lib/forge-demo SYSTEMD_UNITS="${fixtures}/forge-demo.service" \
+  CONFFILES="${fixtures}/forge-demo.toml /etc/forge-demo/ 0640 root:forge-demo"
+expect_ok binary-service
+[ "$(basename "$deb")" = forge-demo_1.2.3_amd64.deb ] || fail "binary service package is $(basename "$deb")"
+[ "$(field Depends)" = "libc6 (>= ${glibc}), adduser" ] || fail "binary service Depends is '$(field Depends)'"
+dpkg-deb --control "$deb" "${work}/binary-service-control"
+[ -x "${work}/binary-service-control/postinst" ] || fail "binary service package has no postinst"
+
+echo "bad binary inputs fail before anything is built"
+build b1 "${binary[@]}" ARCH=armhf
+expect_error b1 "unsupported 'arch' 'armhf'"
+build b2 "${binary[@]}" ARCH=x86_64-unknown-linux-musl
+expect_error b2 "unsupported 'arch' 'x86_64-unknown-linux-musl'"
+build b3 "${binary[@]}" ARCH=amd64 ARTIFACTS_DIR="$dist"
+expect_error b3 "pass one of 'artifacts-dir', 'tag' or 'binary'"
+build b4 "${binary[@]}" ARCH=amd64 TAG=v1.2.3
+expect_error b4 "pass one of 'artifacts-dir', 'tag' or 'binary'"
+build b5 "${binary[@]}"
+expect_error b5 "'arch' is required with 'binary'"
+build b6 "${binary[@]}" ARCH=amd64 VERSION=""
+expect_error b6 "'version' is required with 'binary'"
+build b7 "${binary[@]}" ARCH=amd64 BINARY=target/release/missing
+expect_error b7 "is not a file"
+build b8 "${binary[@]}" ARCH=amd64 TARGETS=x86_64-unknown-linux-gnu
+expect_error b8 "with 'binary' pass 'arch'"
+build b9 "${binary[@]}" ARCH=amd64 DOCS=docs/MISSING
+expect_error b9 "is not a file"
+build b10 "${binary[@]}" ARCH=amd64 DOCS=docs/NOTICE INCLUDE_DOCS=false
+expect_error b10 "'include-docs' is false"
+build b11 ARCH=amd64
+expect_error b11 "'arch' applies only with 'binary'"
+build b12 DOCS=README.md
+expect_error b12 "'docs' applies only with 'binary'"
+build b13 ARTIFACTS_DIR=""
+expect_error b13 "'binary' (a local build)"
+for e in b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13; do
+  [ ! -d "${work}/out-${e}" ] || [ -z "$(ls -A "${work}/out-${e}")" ] || fail "${e} still built a package"
+done
 
 echo "bad service inputs fail before anything is built"
 build e1 CONFFILES="ci/fixtures/deb-from-dist/forge-demo.env /usr/share/forge-demo.env"
