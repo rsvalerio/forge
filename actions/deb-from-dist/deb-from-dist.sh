@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Repackage cargo-dist linux-gnu tarballs into one .deb per architecture. No compile, no
-# Docker, no Rust toolchain: unpack, stage with a control file, `dpkg-deb --build`.
+# Repackage cargo-dist linux-gnu tarballs into one .deb per architecture, or package one
+# locally built binary. No compile, no Docker, no Rust toolchain: unpack, stage with a
+# control file, `dpkg-deb --build`.
 #
 # Configured through the environment (see action.yml for the meaning of each):
-#   ARTIFACTS_DIR | TAG (+ REPOSITORY)   exactly one source of tarballs
+#   ARTIFACTS_DIR | TAG (+ REPOSITORY) | BINARY (+ ARCH, DOCS)   exactly one source
 #   VERSION  APP  PACKAGE  DESCRIPTION  MAINTAINER  SECTION  DEPENDS  HOMEPAGE
 #   TARGETS  INSTALL_PATH  INCLUDE_DOCS  OUTPUT_DIR  LIBC_DEPENDS
 #   Service mode, all optional: SOURCE_DIR  SYSTEMD_UNITS  CONFFILES  FILES  SYSTEM_USER
@@ -26,6 +27,9 @@ err() { echo "::error::deb-from-dist: $*" >&2; exit 1; }
 
 ARTIFACTS_DIR="${ARTIFACTS_DIR:-}"
 TAG="${TAG:-}"
+BINARY="${BINARY:-}"
+ARCH="${ARCH:-}"
+DOCS="${DOCS:-}"
 VERSION="${VERSION:-}"
 APP="${APP:-}"
 PACKAGE="${PACKAGE:-$APP}"
@@ -295,8 +299,38 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 # --- Source -------------------------------------------------------------------------------
-if [ -n "$ARTIFACTS_DIR" ] && [ -n "$TAG" ]; then
-  err "pass 'artifacts-dir' or 'tag', not both."
+sources=0
+for s in "$ARTIFACTS_DIR" "$TAG" "$BINARY"; do
+  [ -z "$s" ] || sources=$((sources + 1))
+done
+if [ "$sources" -gt 1 ]; then
+  err "pass one of 'artifacts-dir', 'tag' or 'binary', not more."
+fi
+if [ -z "$BINARY" ]; then
+  [ -z "$ARCH" ] || err "'arch' applies only with 'binary'; the tarballs' triples give the architecture."
+  [ -z "${DOCS//[[:space:]]/}" ] || err "'docs' applies only with 'binary'; a tarball brings its own LICENSE* and README*."
+fi
+src=""
+if [ -n "$BINARY" ]; then
+  # A binary the caller built itself (CI's `cargo build`): nothing to download, unpack or
+  # check against a .sha256, and no triple in a file name to read the architecture from.
+  [ -n "$VERSION" ] || err "'version' is required with 'binary'."
+  [ -n "$ARCH" ] || err "'arch' is required with 'binary' (amd64, arm64, or the binary's target triple)."
+  [ -z "${TARGETS//[[:space:]]/}" ] || err "'targets' selects dist tarballs; with 'binary' pass 'arch'."
+  binary_src="$(resolve_source "'binary'" "$BINARY")"
+  doc_srcs=()
+  if [ -n "${DOCS//[[:space:]]/}" ]; then
+    [ "$INCLUDE_DOCS" = "true" ] || err "'docs' is set but 'include-docs' is false."
+    read -r -a doc_paths <<<"${DOCS//[,$'\n']/ }"
+    for d in "${doc_paths[@]}"; do
+      doc_srcs+=("$(resolve_source "'docs' entry" "$d")")
+    done
+  else
+    # What dist puts in its archives, so CI's package has the docs the release's has.
+    for d in "${SOURCE_DIR}"/LICENSE* "${SOURCE_DIR}"/README*; do
+      [ ! -f "$d" ] || doc_srcs+=("$d")
+    done
+  fi
 elif [ -n "$ARTIFACTS_DIR" ]; then
   [ -d "$ARTIFACTS_DIR" ] || err "artifacts-dir '$ARTIFACTS_DIR' does not exist."
   [ -n "$VERSION" ] || err "'version' is required with 'artifacts-dir'."
@@ -310,7 +344,7 @@ elif [ -n "$TAG" ]; then
     --pattern "${APP}-*-unknown-linux-gnu.tar.gz" \
     --pattern "${APP}-*-unknown-linux-gnu.tar.gz.sha256"
 else
-  err "pass 'artifacts-dir' (dist publish job) or 'tag' (existing release)."
+  err "pass 'artifacts-dir' (dist publish job), 'tag' (existing release) or 'binary' (a local build)."
 fi
 
 VERSION="${VERSION#v}"
@@ -318,7 +352,14 @@ VERSION="${VERSION#v}"
 
 # --- Targets ------------------------------------------------------------------------------
 targets=()
-if [ -n "${TARGETS//[[:space:]]/}" ]; then
+if [ -n "$BINARY" ]; then
+  # One package; 'arch' stands where a tarball's triple would.
+  case "$ARCH" in
+    amd64) targets=(x86_64-unknown-linux-gnu) ;;
+    arm64) targets=(aarch64-unknown-linux-gnu) ;;
+    *) targets=("$ARCH") ;;
+  esac
+elif [ -n "${TARGETS//[[:space:]]/}" ]; then
   read -r -a targets <<<"${TARGETS//[,$'\n']/ }"
 else
   shopt -s nullglob
@@ -336,7 +377,10 @@ deb_arch() {
   case "$1" in
     x86_64-unknown-linux-gnu) echo amd64 ;;
     aarch64-unknown-linux-gnu) echo arm64 ;;
-    *) err "cannot map target '$1' to a Debian architecture (supported: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu)." ;;
+    *)
+      [ -z "$BINARY" ] || err "unsupported 'arch' '$1' (supported: amd64, arm64, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu)."
+      err "cannot map target '$1' to a Debian architecture (supported: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu)."
+      ;;
   esac
 }
 
@@ -368,33 +412,40 @@ OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 
 for triple in "${targets[@]}"; do
   arch="${arch_of[$triple]}"
-  tarball="${src}/${APP}-${triple}.tar.gz"
-  [ -f "$tarball" ] || err "missing ${tarball}."
-  [ -f "${tarball}.sha256" ] || err "missing checksum ${tarball}.sha256."
+  if [ -n "$BINARY" ]; then
+    binary="$binary_src"
+    doc_files=("${doc_srcs[@]}")
+  else
+    tarball="${src}/${APP}-${triple}.tar.gz"
+    [ -f "$tarball" ] || err "missing ${tarball}."
+    [ -f "${tarball}.sha256" ] || err "missing checksum ${tarball}.sha256."
 
-  expected="$(awk 'NF { print $1; exit }' "${tarball}.sha256")"
-  actual="$(sha256sum "$tarball" | awk '{ print $1 }')"
-  [ "$expected" = "$actual" ] \
-    || err "checksum mismatch for $(basename "$tarball"): expected ${expected}, got ${actual}."
+    expected="$(awk 'NF { print $1; exit }' "${tarball}.sha256")"
+    actual="$(sha256sum "$tarball" | awk '{ print $1 }')"
+    [ "$expected" = "$actual" ] \
+      || err "checksum mismatch for $(basename "$tarball"): expected ${expected}, got ${actual}."
 
-  unpacked="${work}/unpack-${triple}"
-  mkdir -p "$unpacked"
-  tar -xzf "$tarball" -C "$unpacked"
-  root="${unpacked}/${APP}-${triple}"
-  [ -f "${root}/${APP}" ] || err "$(basename "$tarball") has no ${APP}-${triple}/${APP} binary."
-  # `install` follows symlinks, so a link in the archive would package whatever runner
-  # file it points at. dist archives contain none; refuse any.
-  if [ -n "$(find "$unpacked" -type l -print -quit)" ]; then
-    err "$(basename "$tarball") contains symbolic links; refusing to package it."
+    unpacked="${work}/unpack-${triple}"
+    mkdir -p "$unpacked"
+    tar -xzf "$tarball" -C "$unpacked"
+    root="${unpacked}/${APP}-${triple}"
+    [ -f "${root}/${APP}" ] || err "$(basename "$tarball") has no ${APP}-${triple}/${APP} binary."
+    # `install` follows symlinks, so a link in the archive would package whatever runner
+    # file it points at. dist archives contain none; refuse any.
+    if [ -n "$(find "$unpacked" -type l -print -quit)" ]; then
+      err "$(basename "$tarball") contains symbolic links; refusing to package it."
+    fi
+    binary="${root}/${APP}"
+    doc_files=("${root}"/LICENSE* "${root}"/README*)
   fi
 
   stage="${work}/stage-${triple}"
   install -d -m 0755 "$stage" "${stage}/DEBIAN" "${stage}${INSTALL_PATH}"
-  install -m 0755 "${root}/${APP}" "${stage}${INSTALL_PATH}/${APP}"
+  install -m 0755 "$binary" "${stage}${INSTALL_PATH}/${APP}"
 
   if [ "$INCLUDE_DOCS" = "true" ]; then
     docs="${stage}/usr/share/doc/${PACKAGE}"
-    for f in "${root}"/LICENSE* "${root}"/README*; do
+    for f in "${doc_files[@]}"; do
       [ -f "$f" ] || continue
       install -d -m 0755 "$docs"
       install -m 0644 "$f" "${docs}/$(basename "$f")"
@@ -430,7 +481,7 @@ for triple in "${targets[@]}"; do
   libc_re='(^|[[:space:],|])libc6([[:space:](,|:]|$)'
   adduser_re='(^|[[:space:],|])adduser([[:space:](,|:]|$)'
   if [ "$LIBC_DEPENDS" = true ] && ! [[ "$DEPENDS" =~ $libc_re ]]; then
-    glibc="$(readelf --version-info "${root}/${APP}" 2>/dev/null \
+    glibc="$(readelf --version-info "$binary" 2>/dev/null \
       | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)*' | sed 's/^GLIBC_//' | sort -uV | tail -n 1 || true)"
     [ -z "$glibc" ] || deps+=("libc6 (>= ${glibc})")
   fi

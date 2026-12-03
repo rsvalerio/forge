@@ -845,7 +845,9 @@ squash can get back down to.
 A composite action that turns cargo-dist's `<app>-<triple>.tar.gz` release tarballs into
 `<package>_<version>_<arch>.deb`, one per linux-gnu target. It needs no compile, Docker or
 Rust toolchain. Most consumers reach it through
-[`publish-deb-dist`](#publish-deb-dist) rather than directly.
+[`publish-deb-dist`](#publish-deb-dist) rather than directly. It also packages a binary
+the job built itself, which is how CI builds the package it tests
+([`deb-service-smoke`](#deb-service-smoke)).
 
 ```yaml
       # Backfill an old version from its existing GitHub Release.
@@ -865,15 +867,17 @@ Rust toolchain. Most consumers reach it through
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
 ```
 
-- **Source.** Pass `artifacts-dir` or `tag`, never both. `artifacts-dir` is a directory
-  that `actions/download-artifact` filled (`pattern: artifacts-*`, `merge-multiple: true`).
-  It is the only mode a dist publish job can use, because the GitHub Release does not
-  exist until `announce` runs. `tag` downloads from a release that already exists, from
-  `repository` (default: the calling repository).
-- **Version.** Required with `artifacts-dir`. With `tag` it comes from the tag. A
-  leading `v` is stripped either way.
+- **Source.** Pass exactly one of `artifacts-dir`, `tag` and `binary`. `artifacts-dir`
+  is a directory that `actions/download-artifact` filled (`pattern: artifacts-*`,
+  `merge-multiple: true`). It is the only mode a dist publish job can use, because the
+  GitHub Release does not exist until `announce` runs. `tag` downloads from a release
+  that already exists, from `repository` (default: the calling repository). `binary` is
+  a binary the job built; see [A locally built binary](#a-locally-built-binary).
+- **Version.** Required with `artifacts-dir` and `binary`. With `tag` it comes from the
+  tag. A leading `v` is stripped either way.
 - **Checksums.** Every tarball is checked against its `.sha256` sidecar before it is
-  unpacked. A missing sidecar or a mismatch fails the step.
+  unpacked. A missing sidecar or a mismatch fails the step. A `binary` has no archive
+  and no sidecar, so nothing is checked.
 - **Targets.** By default, every `<app>-*-unknown-linux-gnu.tar.gz` present.
   `x86_64` maps to `amd64` and `aarch64` to `arm64`. Any other triple, including musl and
   darwin, fails the step instead of getting a guessed architecture.
@@ -889,6 +893,40 @@ Rust toolchain. Most consumers reach it through
   turns it off.
 - **Outputs.** `debs` holds the built files' absolute paths, one per line, which is exactly
   what `apt-pool-push`'s `debs` takes. `version` is the package version.
+
+### A locally built binary
+
+A CI job has no dist run and no tarballs, only what `cargo build` left in `target/`.
+`binary` packages that file directly, so the job does not have to fake a dist archive
+(a `<app>-<triple>/` directory, a tarball and a `.sha256`) to get a `.deb` to test:
+
+```yaml
+      - run: cargo build --profile dist --locked --bin valycheck
+      - id: deb
+        uses: rsvalerio/forge/actions/deb-from-dist@v1
+        with:
+          binary: target/dist/valycheck
+          arch: amd64
+          version: 0.0.0~ci
+          app: valycheck
+          description: Self-hosted uptime monitor
+          maintainer: Rodrigo Valeri <rsvalerio@users.noreply.github.com>
+```
+
+- **`binary`** is relative to `source-dir` (default: the workspace). It is installed as
+  `install-path`/`<app>`, whatever the file itself is called.
+- **`arch`** is required: `amd64` or `arm64`, or the target triple the binary was built
+  for (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`). Anything else fails the
+  step. It is not read from the runner, so a cross-compiled binary is labelled as what
+  you say it is.
+- **`version`** is required. A CI build is not a release; something like `0.0.0~ci`
+  sorts below every real version.
+- **`docs`** lists the files for `/usr/share/doc/<package>/`. Left empty, it is
+  `source-dir`'s `LICENSE*` and `README*`, which is what dist puts in its tarballs, so
+  the CI package has the docs the released one has. `include-docs: false` skips them.
+- `targets` does not apply, and one step builds one package. Everything else, the
+  control fields, the `libc6` Depends and [service mode](#service-packages), is the same
+  as for a tarball.
 
 ### Service packages
 
@@ -974,11 +1012,42 @@ not). It comes from valycheck's CI, where it caught three packaging bugs before 
 release. It runs as a step after the package is built, so the job keeps its own build
 steps and adds only what is specific to the application.
 
+The whole job: build the binary with the profile the release uses, package it with
+[`deb-from-dist`](#a-locally-built-binary) from the same inputs as the release's
+`publish-deb-dist` wrapper, then test that package.
+
 ```yaml
-      # valycheck's deb job: build the .deb, then
+  deb:
+    name: deb package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Your Rust toolchain and cache steps go here. The profile is the one release.yml
+      # (dist) builds with.
+      - run: cargo build --profile dist --locked --bin valycheck
+      - id: deb
+        uses: rsvalerio/forge/actions/deb-from-dist@v1
+        with:
+          binary: target/dist/valycheck
+          arch: amd64
+          version: 0.0.0~ci
+          app: valycheck
+          section: net
+          depends: ca-certificates
+          description: Self-hosted uptime monitor
+          maintainer: Rodrigo Valeri <rsvalerio@users.noreply.github.com>
+          systemd-units: packaging/deb/valycheck.service
+          conffiles: |
+            packaging/deb/valycheck.env  /etc/valycheck/ 0640
+            packaging/deb/valycheck.toml /etc/valycheck/ 0640 root:valycheck
+          files: examples/valycheck.toml /usr/share/doc/valycheck/valycheck.toml.example
+          system-user: valycheck
+          state-dir: /var/lib/valycheck
       - uses: rsvalerio/forge/actions/deb-service-smoke@v1
         with:
-          deb: ${{ env.DEB }}
+          deb: ${{ steps.deb.outputs.debs }}
           user: valycheck
           paths: |
             /etc/valycheck/valycheck.toml root:valycheck 640
