@@ -5,12 +5,12 @@ version: 2
 updates:
   - package-ecosystem: github-actions
     # "/" covers .github/workflows/*.yml; any other directory is scanned for the YAML files
-    # in it, so the glob picks up every composite action's action.yml, present and future,
-    # and the last entry the canonical dist release.yml consumers copy.
+    # in it, so the glob picks up every composite action's action.yml, present and future.
+    # Consumers' dist-generated release.yml is not forge's to bump: its pins live in their
+    # dist-workspace.toml (docs/consuming.md, "Dependabot does not move release.yml's pins").
     directories:
       - "/"
       - "/actions/*"
-      - "/templates/.github/workflows"
     schedule:
       interval: weekly
     # Minor and patch bumps: one PR per week for every action, so a bump is reviewed and

@@ -575,15 +575,78 @@ calls cargo under a config that names a wrapper, empty `RUSTC_WRAPPER` in the co
 
 ## release.yml for cargo-dist
 
-dist generates `.github/workflows/release.yml`, and every forge consumer that releases
-with dist has to change what it generates. forge keeps the changed file, the **canonical
-release.yml**, at
-[`templates/.github/workflows/release.yml`](../templates/.github/workflows/release.yml).
-A consumer copies it, and ops's release check (rsvalerio/ops TASK-2904) compares the
-consumer's copy with it. Decided by the owner on 2026-12-02 (forge TASK-0065), after ops
-and valycheck had each made the same edits by hand.
+A forge consumer's `.github/workflows/release.yml` is plain `dist generate --mode=ci`
+output: no hand edits, no `allow-dirty = ["ci"]`. Everything a forge release needs from
+it is dist configuration in `dist-workspace.toml`, which
+[`ops init --rust --release`](https://github.com/rsvalerio/ops/blob/main/docs/foundation.md#release-config)
+scaffolds before it runs `dist generate`. forge keeps no copy of the file. Decided by the
+owner on 2026-12-06 (forge TASK-0068, after ops TASK-2920 showed dist 0.34.0 can express
+the edits), replacing the hand-edited canonical template of forge TASK-0065: forge and ops
+plug in through dist's extension points and the per-repository wrappers around forge's
+reusable workflows.
 
-### Why a file to copy, and not a reusable workflow
+### What the dist config carries
+
+| Need | Where it is configured |
+|---|---|
+| Every action pinned to a commit SHA with a `# vX.Y.Z` comment (README design rule 6) | `[dist.github-action-commits]`: dist writes the value after `@`, comment included |
+| Each custom publish job grants its wrapper exactly what forge's workflow declares | `[dist.github-custom-job-permissions]`, one entry per `publish-jobs` wrapper: `"publish-homebrew"` and `"publish-deb-dist"` get `{ contents = "read" }`, `"publish-ghcr"` gets `{ contents = "read", packages = "write" }`. A called workflow can only narrow what its caller grants, and dist's default block (`id-token` and `packages` write) leaves `contents` at `none`, so the call fails before it starts |
+| Builds use the workspace's `rust-version`, not the runner image's Rust | A step in `.github/dist-build-setup.yml`, named by `github-build-setup` |
+| A failed dist download fails the build's "Install dist" step | A step in `.github/dist-build-setup.yml` that sets `SHELLOPTS=pipefail` for the job's later bash steps, until dist does it itself (below) |
+| `announce` waits for every custom publish job | dist writes it from `publish-jobs` on every generate |
+
+No `RUSTC_WRAPPER` override is needed: dist's runners do not load mise, so a wrapper set
+in `mise.toml` `[env]` never reaches them, and `ops release-check` fails on one set in
+`.cargo/config.toml`, which would.
+
+The scaffold and its check are ops's, documented in ops's
+[docs/foundation.md, "Release config"](https://github.com/rsvalerio/ops/blob/main/docs/foundation.md#release-config):
+`ops init --rust --release` writes `dist-workspace.toml`, `.github/dist-build-setup.yml`
+and the wrappers, then runs `dist generate --mode=ci`. **`dist plan` is the drift
+check**: it fails whenever `release.yml` is not what dist generates from the config, a
+hand edit or a config change without a regeneration, and
+`ops init --rust --release --check` runs it. To change the workflow, change
+`dist-workspace.toml` or `.github/dist-build-setup.yml` and regenerate.
+
+### What dist writes that forge accepts
+
+- **`uses: $/.github/workflows/<name>.yml`.** dist calls each `publish-jobs` wrapper
+  with GitHub's same-repository syntax for reusable workflows
+  ([GitHub changelog, 2026-07-30](https://github.blog/changelog/2026-07-30-reference-same-repository-actions-with-self-repository-syntax/),
+  [axodotdev/cargo-dist#2456](https://github.com/axodotdev/cargo-dist/issues/2456)). It is
+  not a bug to rewrite to `./`, as forge's earlier template did; `ops lint-actions`
+  accepts it like `./`.
+- **`secrets: inherit`** on those calls. dist offers no way to narrow it. `ops
+  lint-actions` accepts it only on a `$/` call, where the secrets reach the
+  repository's own wrapper, which forwards to forge only the secrets it declares (design
+  rule 3 holds at the wrapper).
+
+### Remaining upstream gaps
+
+| Gap | Upstream | Until it lands |
+|---|---|---|
+| The build's "Install dist" step runs `curl … \| sh` under the default bash, without pipefail, so a failed download passes and the build fails later with `dist: command not found` (valycheck v0.1.0, HTTP 618) | [axodotdev/cargo-dist#2604](https://github.com/axodotdev/cargo-dist/pull/2604) | The `SHELLOPTS=pipefail` step in `.github/dist-build-setup.yml`; delete it once a dist release carries the fix |
+| Custom publish jobs pass `secrets: inherit`, with no way to name only the secrets a job needs | [axodotdev/cargo-dist#2282](https://github.com/axodotdev/cargo-dist/issues/2282) | Accepted on `$/` calls, as above |
+
+### Dependabot does not move release.yml's pins
+
+The pins live in `dist-workspace.toml`, which Dependabot does not read, and a pull request
+that edits `release.yml` fails `dist plan`. A consumer excludes the file from its
+`github-actions` updates:
+
+```yaml
+# .github/dependabot.yml
+  - package-ecosystem: github-actions
+    directory: /
+    exclude-paths:
+      - .github/workflows/release.yml
+```
+
+To move a pin, change its SHA and version comment in `[dist.github-action-commits]` and
+run `dist generate --mode=ci`. forge's own Dependabot config covers only forge's
+workflows and actions.
+
+### Why not a reusable workflow
 
 GitHub allows four levels of workflows: a caller and up to three nested reusable workflows.
 A dist publish job already uses three of them:
@@ -600,115 +663,27 @@ A reusable `dist-release.yml` in forge does not fit into that chain:
   forge, `uses: ./.github/workflows/...` names forge's files, not the consumer's, and a
   job's `uses:` cannot be an expression. So it would have to call forge's
   `publish-*.yml` directly, at level 3, and take every input of every publish workflow
-  as inputs of its own: the wrappers' per-repository settings would move into one
-  long `with:` block, and a new publish input would have to be added in two places.
-  Keeping the wrappers instead makes the chain four levels, the cap, with nothing left
-  for forge's publish workflows to call.
+  as inputs of its own. Keeping the wrappers instead makes the chain four levels, the
+  cap, with nothing left for forge's publish workflows to call.
 - **Its permissions are the union of everyone's.** A caller has to grant the workflow
   every scope any publish job needs (`packages: write` for ghcr, for example), even a
   repository that publishes no image.
 - **It ties every consumer to one dist version.** The workflow, dist's CLI flags and its
-  plan JSON change together. ops pins dist 0.31.0 and valycheck 0.34.0, so one shared
-  workflow would make them upgrade dist in lockstep with forge.
-- **dist still treats the file as dirty.** A thin `release.yml` calling the workflow is
-  not what dist generates, so `allow-dirty = ["ci"]` is needed anyway.
+  plan JSON change together, so one shared workflow would make every consumer upgrade
+  dist in lockstep with forge.
+- **dist would treat the file as dirty**, and `dist plan` would stop being a drift check.
 
-A file to copy has none of these problems: the chain stays at three levels, each
-repository grants what its own jobs need, and each pins its own dist. What a reusable
-workflow would have given, one place for the edits, comes from the template and from ops
-checking the copies against it.
-
-### The required edits
-
-This is the one list. The template marks each edit with `# forge edit N`, N being its
-number here, and every line a repository adapts with `# forge per-repo`. Everything
-unmarked is dist 0.34.0's output, unchanged.
-
-1. **Every action pinned to a commit SHA**, with the version in a comment (README design
-   rule 6). dist emits tags. The template uses the pins of forge's own workflows, and
-   Dependabot moves them in the template too.
-2. **`RUSTC_WRAPPER: ""`** in the workflow's `env`. dist's runners have no sccache, so
-   a wrapper the repository sets for laptops and rust-ci (`[env]` in `mise.toml`, or
-   `build.rustc-wrapper` in `.cargo/config.toml`) fails every cargo command. An empty
-   value overrides both.
-3. **A step that installs the workspace-pinned toolchain** in `build-local-artifacts`,
-   read from `rust-version` in `Cargo.toml`. Otherwise dist builds with whatever Rust
-   the runner image ships, which changes on the image's schedule. On ops, macos-14 shipped
-   1.96.0 while the workspace needed 1.97.
-4. **dist's install in `build-local-artifacts` fails when the download does.** dist emits
-   `run: ${{ matrix.install_dist.run }}` with no `shell:`, and the default bash runs
-   without pipefail, so `curl … | sh` passes when curl fails. On valycheck v0.1.0 a
-   transient download error (HTTP 618) passed that step, and the build failed later with
-   `dist: command not found`. The template runs the step with `shell: bash` and
-   `set -euo pipefail`. curl runs with `-f`, so an HTTP error fails the step. The `plan`
-   job's install already runs under `shell: bash` in dist's output.
-5. **Each custom publish job calls its local wrapper correctly.** dist writes
-   `uses: $/.github/workflows/<name>.yml`, `secrets: inherit` and its own permissions
-   block. The template's jobs call `./.github/workflows/<name>.yml`, pass only the
-   secrets the wrapper declares (design rule 3; `ops lint-actions` fails on
-   `secrets: inherit`), and grant exactly the permissions forge's workflow declares. A
-   called workflow can only narrow what its caller grants, and a job-level block sets
-   every scope it leaves out to `none`, so dist's block (`id-token` and `packages`)
-   leaves `contents` at `none` and the run fails before it starts:
-
-   | Job | `secrets:` | `permissions:` |
-   |---|---|---|
-   | `custom-publish-homebrew` | `GH_APP_PRIVATE_KEY` | `contents: read` |
-   | `custom-publish-deb-dist` | `GH_APP_PRIVATE_KEY` | `contents: read` |
-   | `custom-publish-ghcr` | none | `contents: read`, `packages: write` |
-
-6. **`announce` needs every custom publish job**, and its `if:` has one clause per job,
-   so it waits for them and still runs when one skips itself on a prerelease. dist writes
-   these when it generates the file, but with `allow-dirty = ["ci"]` a job added later
-   gets them only by hand, and a job deleted from the template must lose both.
-
-dist is not installed through mise. foundation.md's "Pipeline tools" table lists a
-`cargo-dist` mise entry for laptops, and forge pins none. In the workflow, dist's own
-installer at `cargo-dist-version` is kept: the build matrix already carries the install
-command for each runner, a container build included, and a mise pin would be a second copy
-of the version that could drift from `dist-workspace.toml`. Edit 4 gives the property
-the mise install would have given, a failed download failing the step.
-
-### Adopting it
-
-1. Copy `templates/.github/workflows/release.yml` (at the forge tag you pin elsewhere)
-   to `.github/workflows/release.yml`.
-2. Fix the `# forge per-repo` lines: set the version in the `plan` job's dist install
-   URL to your `cargo-dist-version`, and keep one `custom-publish-*` job per entry in
-   your `publish-jobs`, deleting the others together with their `needs` line and
-   `if:` clause in `announce`.
-3. Add a local wrapper for each job you keep, as given under
-   [publish-homebrew](#publish-homebrew), [publish-deb-dist](#publish-deb-dist) and
-   [publish-ghcr](#publish-ghcr).
-4. In `dist-workspace.toml`, set `allow-dirty = ["ci"]`, so that `dist plan` neither
-   rewrites the file nor fails the release because the file differs from its output. The
-   template also assumes `ci = "github"`, `hosting = "github"` and
-   `dispatch-releases = true` (bump's `release-workflow` dispatches it).
-
-The template is what dist 0.34.0 generates for exactly that configuration
-([`ci/fixtures/release-template/dist-workspace.toml`](../ci/fixtures/release-template/dist-workspace.toml)):
-Linux and macOS targets, no attestations, no Windows signing. The installers and the
-targets change only the plan, not the file. A
-repository that sets other dist options gets a different file from dist: take dist's
-output for those parts and apply the six edits to it.
+dist is not installed through mise in the workflow. foundation.md's "Pipeline tools" table
+lists a `cargo-dist` mise entry for laptops, equal to `cargo-dist-version`; in CI, dist's
+own installer at `cargo-dist-version` runs from the build matrix, a container build
+included.
 
 ### When dist is upgraded
 
-`allow-dirty = ["ci"]` means a new `cargo-dist-version` no longer changes the file. A
-consumer moving to a new dist:
-
-1. Updates `cargo-dist-version` and the version in the `plan` job's install URL. The
-   build jobs take theirs from the plan, so the URL is the only copy in the file.
-2. Checks forge's template. If it was made from an older dist, forge refreshes it first:
-   in a scratch `cargo new` crate with a `repository` URL, copy
-   [`ci/fixtures/release-template/dist-workspace.toml`](../ci/fixtures/release-template/dist-workspace.toml)
-   with the new `cargo-dist-version`, run `dist generate --mode=ci`, and diff its
-   `release.yml` with the template. For dist 0.34.0 that diff is exactly the marked
-   lines. Other differences are dist's changes: the template takes them, the marked edits
-   are reapplied where dist moved them, and the header, the list above and the fixture
-   name the new version. `ci/lint.sh release-template` (in `ops verify`) then lints the
-   result against the wrappers.
-3. Copies the template again and repeats the per-repo edits.
+Update `cargo-dist-version` (and the mise pin), run `dist generate --mode=ci`, and commit
+the result: nothing in `release.yml` is reapplied by hand. Check the release notes for
+the two [upstream gaps](#remaining-upstream-gaps): once #2604 ships, delete the pipefail
+step from `.github/dist-build-setup.yml` and regenerate.
 
 ---
 
@@ -739,11 +714,14 @@ jobs:
 ```
 
 This keeps the "survives `dist generate`" property documented in `ops/docs/releasing.md`:
-`dist generate` rewrites `release.yml` but never touches this file. The wrapper declares
-the secret because `release.yml` passes it explicitly, not with `secrets: inherit`.
-`release.yml`'s `custom-publish-homebrew` job is in the
-[canonical release.yml](#releaseyml-for-cargo-dist). The chain is `release.yml` →
-wrapper → forge, 3 of the 4 permitted nesting levels: do not add another wrapper.
+`dist generate` rewrites `release.yml` but never touches this file. dist's
+`custom-publish-homebrew` job calls it with `secrets: inherit`
+([why that is accepted](#what-dist-writes-that-forge-accepts)); the wrapper declares the
+one secret forge's workflow needs and forwards only that. Give the job
+`"publish-homebrew" = { contents = "read" }` under `[dist.github-custom-job-permissions]`
+(`ops init --rust --release` scaffolds the deb-dist and ghcr entries, not this one) and
+run `dist generate --mode=ci`. The chain is `release.yml` → wrapper → forge, 3 of the 4
+permitted nesting levels: do not add another wrapper.
 
 ops's formula commits change author from `"axo bot" <admin+bot@axo.dev>` to the App bot.
 
@@ -1236,11 +1214,13 @@ publish-jobs = ["./publish-homebrew", "./publish-deb-dist"]
 ```
 
 **3. `release.yml`: the `custom-publish-deb-dist` job**, and its line in `announce`'s
-`needs` and clause in its `if:`. Both are in the
-[canonical release.yml](#releaseyml-for-cargo-dist); keep them when you copy it. The job
-passes `GH_APP_PRIVATE_KEY` explicitly (design rule 3) and grants `contents: read`, the
-only scope publish-deb-dist declares: the apt push uses the App token the workflow mints
-itself.
+`needs` and clause in its `if:`. `dist generate --mode=ci` writes all three from the
+`publish-jobs` entry. Under `[dist.github-custom-job-permissions]`, the job gets
+`"publish-deb-dist" = { contents = "read" }`, the only scope publish-deb-dist declares:
+the apt push uses the App token the workflow mints itself. dist passes
+`secrets: inherit` to the wrapper, which forwards only `GH_APP_PRIVATE_KEY` to forge
+(design rule 3; see [What dist writes that forge accepts](#what-dist-writes-that-forge-accepts)).
+`ops init --rust --release` scaffolds the wrapper, the entry and the permissions.
 
 What the job does:
 
@@ -1339,10 +1319,10 @@ publish-jobs = ["./publish-homebrew", "./publish-deb-dist", "./publish-ghcr"]
 ```
 
 **3. `release.yml`: the `custom-publish-ghcr` job**, and its line in `announce`'s `needs`
-and clause in its `if:`. Both are in the [canonical release.yml](#releaseyml-for-cargo-dist);
-keep them when you copy it. The job grants `contents: read` (the checkout) and
-`packages: write` (the push), which publish-ghcr's build and manifest jobs declare, and
-passes no secrets.
+and clause in its `if:`. `dist generate --mode=ci` writes them from the `publish-jobs`
+entry. Under `[dist.github-custom-job-permissions]`, the job gets
+`"publish-ghcr" = { contents = "read", packages = "write" }`: the checkout and the push,
+which publish-ghcr's build and manifest jobs declare. The wrapper forwards no secrets.
 
 **4. After the first release: make the package public.** GHCR creates a new package as
 **private**, so `docker pull` without credentials
