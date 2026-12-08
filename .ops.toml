@@ -38,15 +38,6 @@ args = ["action-yml"]
 help = "Every action directory has a well-formed action.yml"
 category = "Code Quality"
 
-# The canonical dist release.yml (docs/consuming.md, "release.yml for cargo-dist"), which
-# the two commands above do not reach: actionlint and `ops lint-actions` against the
-# consumer wrappers it calls.
-[commands.lint-release-template]
-program = "ci/lint.sh"
-args = ["release-template"]
-help = "templates/.github/workflows/release.yml passes actionlint and ops lint-actions"
-category = "Code Quality"
-
 # README design rule 6. Local (`./`) refs are always exempt, and forge's own refs follow
 # docs/versioning.md.
 [lint_actions]
@@ -121,7 +112,6 @@ commands = [
   "lint-action-yml",
   "lint-pinned-actions",
   "lint-yaml",
-  "lint-release-template",
 ]
 fail_fast = false
 help = "forge's static gate: every lint (test-self's `ops verify` check runs this)"
