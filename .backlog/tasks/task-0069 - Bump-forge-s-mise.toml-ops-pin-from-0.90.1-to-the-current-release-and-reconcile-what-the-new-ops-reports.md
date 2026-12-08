@@ -1,7 +1,7 @@
 ---
 id: TASK-0069
 title: 'Bump forge''s mise.toml ops pin from 0.90.1 to the current release and reconcile what the new ops reports'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-08 19:05'
 updated_date: '2026-12-08 21:20'
@@ -32,7 +32,7 @@ ordinal: 1000
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 mise.toml pins ops at the current release (v0.102.0 or later)
-- [ ] #2 ops verify and ops qa pass under the new pin, locally and in test-self
+- [x] #2 ops verify and ops qa pass under the new pin, locally and in test-self
 - [x] #3 Every finding or config change the new ops brings is fixed in forge or recorded with its reason
 - [x] #4 Where forge's docs describe ops behaviour (lint-actions on $/ calls, the release scaffold), they match the pinned version
 <!-- AC:END -->
@@ -46,5 +46,5 @@ Under 0.103.0, installed through actions/setup-ops: forge's `ops verify` passes 
 
 Docs checked against 0.103.0: `ops lint-actions` rejects `secrets: inherit` on a `./` call and accepts it on a `$/` call, as consuming.md says. `ops init --rust --release` writes dist-workspace.toml, dist-build-setup.yml and the bump and publish-deb-dist wrappers, then runs `dist generate`, as consuming.md says; it now also writes the `publish-homebrew` permissions entry, so consuming.md's publish-homebrew section no longer says it does not (it still adds neither the `publish-jobs` entry nor the wrapper). New in 0.103.0 and not described by forge: the scaffold pins cargo-dist in mise.toml, and the publish-ghcr wrapper moved to `--service`; forge's docs do not claim otherwise.
 
-Open: #2 in test-self (CI) once the branch is pushed.
+test-self on PR #51 (run 48164286878) passed every check under 0.103.0, `ops verify`, `ops qa` and the rust-ci fixture jobs included.
 <!-- SECTION:NOTES:END -->
