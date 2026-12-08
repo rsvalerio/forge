@@ -56,6 +56,8 @@ expect_error() { # name pattern
 }
 
 field() { dpkg-deb --field "$deb" "$1"; }
+# Captured, never piped into grep -q: grep exiting at the first match kills dpkg-deb's tar
+# with SIGPIPE, which pipefail reports as a failure.
 contents() { dpkg-deb --contents "$deb"; }
 
 echo "plain mode: binary and docs, no maintainer scripts, libc6 from the binary"
@@ -65,8 +67,8 @@ expect_ok plain
 dpkg-deb --control "$deb" "${work}/plain-control"
 members="$(find "${work}/plain-control" -mindepth 1 -printf '%f ')"
 [ "$members" = "control " ] || fail "plain mode has control members $members"
-contents | grep -q ' \./usr/bin/ops$' || fail "plain mode has no /usr/bin/ops"
-contents | grep -q ' \./usr/share/doc/ops/LICENSE$' || fail "plain mode has no LICENSE"
+grep -q ' \./usr/bin/ops$' <<<"$(contents)" || fail "plain mode has no /usr/bin/ops"
+grep -q ' \./usr/share/doc/ops/LICENSE$' <<<"$(contents)" || fail "plain mode has no LICENSE"
 
 echo "libc-depends: false keeps the old control file"
 build nolibc LIBC_DEPENDS=false
@@ -237,7 +239,7 @@ grep -q ' \./usr/share/doc/ops/README\.md$' <<<"$listing" || fail "docs: no READ
 echo "binary source: include-docs false ships the binary alone"
 build binary-nodocs "${binary[@]}" ARCH=amd64 INCLUDE_DOCS=false
 expect_ok binary-nodocs
-! contents | grep -q 'usr/share/doc' || fail "include-docs false still packaged docs"
+! grep -q 'usr/share/doc' <<<"$(contents)" || fail "include-docs false still packaged docs"
 
 echo "binary source: service mode"
 build binary-service "${binary[@]}" ARCH=amd64 PACKAGE=forge-demo SYSTEM_USER=forge-demo \
@@ -345,7 +347,7 @@ build spec-plain DESCRIPTION="" MAINTAINER="" APP="" SPEC="${work}/plain.yml"
 expect_ok spec-plain
 [ "$(basename "$deb")" = ops_1.2.3_amd64.deb ] || fail "spec-plain package is $(basename "$deb")"
 [ -z "$(field Depends)" ] || fail "the spec's libc-depends false still wrote Depends '$(field Depends)'"
-! contents | grep -q 'usr/share/doc' || fail "the spec's include-docs false still packaged docs"
+! grep -q 'usr/share/doc' <<<"$(contents)" || fail "the spec's include-docs false still packaged docs"
 [ "$(field Section)" = utils ] || fail "a field in neither place lost its default: '$(field Section)'"
 
 echo "a bad spec, or an inline input that conflicts with it, fails before anything is built"
