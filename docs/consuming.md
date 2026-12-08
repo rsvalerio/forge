@@ -717,10 +717,11 @@ This keeps the "survives `dist generate`" property documented in `ops/docs/relea
 `dist generate` rewrites `release.yml` but never touches this file. dist's
 `custom-publish-homebrew` job calls it with `secrets: inherit`
 ([why that is accepted](#what-dist-writes-that-forge-accepts)); the wrapper declares the
-one secret forge's workflow needs and forwards only that. Give the job
-`"publish-homebrew" = { contents = "read" }` under `[dist.github-custom-job-permissions]`
-(`ops init --rust --release` scaffolds the deb-dist and ghcr entries, not this one) and
-run `dist generate --mode=ci`. The chain is `release.yml` → wrapper → forge, 3 of the 4
+one secret forge's workflow needs and forwards only that. The job needs
+`"publish-homebrew" = { contents = "read" }` under `[dist.github-custom-job-permissions]`,
+which `ops init --rust --release` scaffolds (ops 0.103.0) beside the deb-dist and ghcr
+entries; it does not add `"./publish-homebrew"` to `publish-jobs` or write this
+wrapper, so add both and run `dist generate --mode=ci`. The chain is `release.yml` → wrapper → forge, 3 of the 4
 permitted nesting levels: do not add another wrapper.
 
 ops's formula commits change author from `"axo bot" <admin+bot@axo.dev>` to the App bot.
