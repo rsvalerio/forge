@@ -1018,6 +1018,55 @@ jobs:
           echo "::error::deb-service-smoke accepted a 0750 state directory as 755"
           exit 1
 
+  # A real image through image-smoke: once healthy (HEALTHCHECK, health URL and checks), and
+  # once built with HEALTHY=false, whose HEALTHCHECK never passes, which must fail the step.
+  image-smoke:
+    name: image-smoke on a fixture image
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build, run and check a healthy image
+        id: healthy
+        uses: ./actions/image-smoke
+        with:
+          context: ci/fixtures/image-smoke
+          tag: forge-image-smoke:ok
+          cache-scope: test-self-image-smoke
+          port: "8080"
+          run-args: --env=FORGE_SMOKE=1
+          checks: |
+            [ "$(curl -fsS "$HEALTH_URL")" = ok ]
+            [ "$(docker exec "$CONTAINER" printenv FORGE_SMOKE)" = 1 ]
+
+      - name: The image output names the built tag
+        env:
+          IMAGE: ${{ steps.healthy.outputs.image }}
+        run: |
+          [ "$IMAGE" = forge-image-smoke:ok ] || { echo "::error::image output is '$IMAGE'"; exit 1; }
+
+      - name: An image whose HEALTHCHECK fails fails the step
+        id: unhealthy
+        continue-on-error: true
+        uses: ./actions/image-smoke
+        with:
+          context: ci/fixtures/image-smoke
+          build-args: HEALTHY=false
+          tag: forge-image-smoke:bad
+          cache-scope: test-self-image-smoke
+          port: "8080"
+          health-timeout: "30"
+
+      - name: Assert the unhealthy image failed the step
+        if: steps.unhealthy.outcome != 'failure'
+        run: |
+          echo "::error::image-smoke accepted an image whose HEALTHCHECK fails"
+          exit 1
+
   # Proves the claim the whole verified-bump design rests on: that GraphQL
   # createCommitOnBranch — and only it — yields verified=true. Runs against a throwaway
   # branch in this repository, and always deletes it.

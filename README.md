@@ -34,6 +34,7 @@ actions/                      # composite actions — step-level, run inside the
   apt-pool-push/              #   commit .debs to the apt pool in one commit, with retention
   deb-from-dist/              #   cargo-dist linux-gnu tarballs, or a local binary, into per-arch .debs
   deb-service-smoke/          #   install, start, reload, upgrade and purge a service .deb
+  image-smoke/                #   build a Dockerfile, run the image and require it healthy
   move-major-tag/             #   repoint the moving major tag (v1), never across a major
   cog-bump/                   #   bump.yml's `cog bump --auto`: nothing to release vs a failure
   setup-ops/                  #   install a pinned, sha256-verified ops release
@@ -53,6 +54,7 @@ ci/fixtures/rust-ci/ops/      # the crate test-self runs rust-ci.yml against
 ci/fixtures/rust-ci/private-* # crates with a private git dependency (private-git-deps)
 ci/fixtures/setup-tools/      # the caller's mise.toml test-self runs `pins: repo` against
 ci/fixtures/deb-service-smoke/ # the service package test-self runs deb-service-smoke against
+ci/fixtures/image-smoke/      # the image test-self runs image-smoke against
 ci/fixtures/publish-ghcr/     # the Dockerfiles test-self builds through publish-ghcr.yml (dry run)
 ci/fixtures/deb-from-dist/    # the unit, conffiles, fragments and spec of deb-from-dist's service-mode tests
 templates/                    # SECURITY, CONTRIBUTING, CODE_OF_CONDUCT, issue + PR templates
