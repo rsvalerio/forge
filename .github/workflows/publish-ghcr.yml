@@ -49,6 +49,16 @@ on:
         type: string
         required: false
         default: ""
+      binary:
+        description: >-
+          Where the image's binary comes from. `source` (the default) builds the Dockerfile
+          as it stands. `dist` stages the executables from dist's linux-gnu tarball for each
+          platform into `<context>/dist-bin/` and adds the build-arg `BINARY=dist`, so the
+          Dockerfile copies them instead of compiling again; it works only inside a dist
+          release run. See docs/consuming.md, "publish-ghcr".
+        type: string
+        required: false
+        default: source
       platforms:
         description: >-
           Platforms to build, comma- or whitespace-separated. Each builds on its own native
@@ -155,9 +165,15 @@ jobs:
           TAG_LATEST: ${{ inputs.tag-latest }}
           RUNNER_AMD64: ${{ inputs.runner-amd64 }}
           RUNNER_ARM64: ${{ inputs.runner-arm64 }}
+          BINARY: ${{ inputs.binary }}
         run: |
           set -euo pipefail
           fail() { echo "::error::publish-ghcr: $*" >&2; exit 1; }
+
+          case "$BINARY" in
+            source | dist) ;;
+            *) fail "binary '$BINARY' is not 'source' or 'dist'." ;;
+          esac
 
           releases="$(jq -c '.releases // []' <<<"$PLAN")"
           if [ -n "$APP" ]; then
@@ -190,15 +206,48 @@ jobs:
             tags+=" ${image}:latest"
           fi
 
+          app="$(jq -r '.app_name // empty' <<<"$release")"
+          # binary: dist reads the tarball and its executables from the plan, as
+          # publish-deb-dist does, so a platform dist did not build fails here, before any
+          # runner starts.
+          dist_tarball() {
+            local triple="$1" found
+            found="$(jq -c --arg t "$triple" --argjson rel "$release" \
+              '.artifacts as $a | [$rel.artifacts[]? | select($a[.]?.kind == "executable-zip"
+                and any($a[.].target_triples[]?; . == $t))]' <<<"$PLAN")"
+            case "$(jq length <<<"$found")" in
+              1) jq -r '.[0]' <<<"$found" ;;
+              0) fail "release '$app' in the plan has no executable archive for $triple; binary: dist needs dist to build that target." ;;
+              *) fail "release '$app' in the plan has more than one executable archive for $triple ($(jq -r 'join(", ")' <<<"$found"))." ;;
+            esac
+          }
+
           matrix='[]'
           for platform in $(tr ',' ' ' <<<"$PLATFORMS"); do
             case "$platform" in
-              linux/amd64) runner="$RUNNER_AMD64" ;;
-              linux/arm64) runner="$RUNNER_ARM64" ;;
+              linux/amd64) runner="$RUNNER_AMD64" triple=x86_64-unknown-linux-gnu ;;
+              linux/arm64) runner="$RUNNER_ARM64" triple=aarch64-unknown-linux-gnu ;;
               *) fail "unsupported platform '$platform': linux/amd64 and linux/arm64 have native runners." ;;
             esac
+            tarball='' checksum='' executables='[]'
+            if [ "$BINARY" = dist ]; then
+              tarball="$(dist_tarball "$triple")"
+              [[ "$tarball" =~ ^[A-Za-z0-9_.+-]+\.tar\.(gz|xz|zst)$ ]] \
+                || fail "dist archive '$tarball' for $triple is not a tarball; binary: dist unpacks only .tar.gz, .tar.xz and .tar.zst."
+              checksum="$(jq -r --arg n "$tarball" '.artifacts[$n].checksum // empty' <<<"$PLAN")"
+              executables="$(jq -c --arg n "$tarball" \
+                '[.artifacts[$n].assets[]? | select(.kind == "executable") | .path]' <<<"$PLAN")"
+              [ "$(jq length <<<"$executables")" -gt 0 ] \
+                || fail "the plan lists no executables in $tarball."
+              # dist-bin/ is flat, and the paths are joined onto the unpacked archive.
+              jq -e 'all(.[]; test("^[^/]") and (split("/") | index("..") | not))
+                and ([.[] | split("/") | last] | unique | length) == length' <<<"$executables" >/dev/null \
+                || fail "the executables in $tarball ($(jq -r 'join(", ")' <<<"$executables")) do not stage flat into dist-bin/."
+            fi
             matrix="$(jq -c --arg p "$platform" --arg r "$runner" --arg a "${platform#linux/}" \
-              '. + [{platform: $p, runner: $r, arch: $a}] | unique_by(.platform)' <<<"$matrix")"
+              --arg tb "$tarball" --arg cs "$checksum" --arg ex "$executables" \
+              '. + [{platform: $p, runner: $r, arch: $a, tarball: $tb, checksum: $cs, executables: $ex}]
+                | unique_by(.platform)' <<<"$matrix")"
           done
           count="$(jq length <<<"$matrix")"
           [ "$count" -gt 0 ] || fail "no platforms to build."
@@ -218,6 +267,8 @@ jobs:
           echo "image: $image"
           echo "tags: $tags"
           echo "platforms: $(jq -r '[.[] | "\(.platform) on \(.runner)"] | join(", ")' <<<"$matrix")"
+          echo "binary: $BINARY"
+          [ "$BINARY" = source ] || echo "dist archives: $(jq -r '[.[].tarball] | join(", ")' <<<"$matrix")"
 
   build:
     name: image (${{ matrix.platform }})
@@ -238,6 +289,59 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
+      # The GitHub Release does not exist yet: `announce` creates it after every publish
+      # job. The tarballs are only reachable as this run's workflow artifacts.
+      - name: Fetch dist artifacts
+        if: ${{ inputs.binary == 'dist' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: artifacts-*
+          path: ${{ runner.temp }}/dist-artifacts
+          merge-multiple: true
+
+      - name: Stage the dist binaries
+        if: ${{ inputs.binary == 'dist' }}
+        env:
+          ARTIFACTS: ${{ runner.temp }}/dist-artifacts
+          TARBALL: ${{ matrix.tarball }}
+          CHECKSUM: ${{ matrix.checksum }}
+          EXECUTABLES: ${{ matrix.executables }}
+          CONTEXT: ${{ inputs.context }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::publish-ghcr: $*" >&2; exit 1; }
+
+          tarball="$ARTIFACTS/$TARBALL"
+          [ -f "$tarball" ] || fail "no $TARBALL among this run's artifacts-* artifacts." \
+            "binary: dist reuses the tarballs dist's build jobs upload, so it runs only as a publish job of a dist release run."
+          if [ -n "$CHECKSUM" ]; then
+            [ -f "$ARTIFACTS/$CHECKSUM" ] || fail "missing checksum $CHECKSUM."
+            expected="$(awk 'NF { print $1; exit }' "$ARTIFACTS/$CHECKSUM")"
+            actual="$(sha256sum "$tarball" | awk '{ print $1 }')"
+            [ "$expected" = "$actual" ] \
+              || fail "checksum mismatch for $TARBALL: expected ${expected}, got ${actual}."
+          fi
+
+          unpacked="$RUNNER_TEMP/dist-unpacked"
+          rm -rf "$unpacked"
+          mkdir -p "$unpacked"
+          tar -xf "$tarball" -C "$unpacked"
+          # `install` follows symlinks; dist archives contain none.
+          [ -z "$(find "$unpacked" -type l -print -quit)" ] \
+            || fail "$TARBALL contains symbolic links; refusing to stage it."
+          root="$unpacked/${TARBALL%.tar.*}"
+          [ -d "$root" ] || fail "$TARBALL has no top directory ${TARBALL%.tar.*}/."
+
+          dest="$CONTEXT/dist-bin"
+          [ ! -e "$dest" ] || fail "$dest already exists in the checkout; publish-ghcr writes it, so it must not be committed."
+          mkdir -p "$dest"
+          mapfile -t paths < <(jq -r '.[]' <<<"$EXECUTABLES")
+          for path in "${paths[@]}"; do
+            [ -f "$root/$path" ] || fail "$TARBALL has no executable $path."
+            install -m 0755 "$root/$path" "$dest/$(basename "$path")"
+          done
+          ls -l "$dest"
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to ghcr.io
@@ -257,7 +361,10 @@ jobs:
           context: ${{ inputs.context }}
           file: ${{ inputs.dockerfile }}
           platforms: ${{ matrix.platform }}
-          build-args: ${{ inputs.build-args }}
+          # Last, so a caller's own BINARY line cannot override the mode.
+          build-args: |
+            ${{ inputs.build-args }}
+            ${{ inputs.binary == 'dist' && 'BINARY=dist' || '' }}
           # `source` is what links the package to the repository on ghcr.io.
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
@@ -265,8 +372,9 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             ${{ inputs.labels }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ !inputs.dry-run }}
-          cache-from: ${{ inputs.cache && format('type=gha,scope=publish-ghcr-{0}-{1}', needs.plan.outputs.key, matrix.arch) || '' }}
-          cache-to: ${{ inputs.cache && format('type=gha,scope=publish-ghcr-{0}-{1},mode=max', needs.plan.outputs.key, matrix.arch) || '' }}
+          # A dist build has its own scope, so it never reuses a layer a source build cached.
+          cache-from: ${{ inputs.cache && format('type=gha,scope=publish-ghcr-{0}-{1}{2}', needs.plan.outputs.key, matrix.arch, inputs.binary == 'dist' && '-dist' || '') || '' }}
+          cache-to: ${{ inputs.cache && format('type=gha,scope=publish-ghcr-{0}-{1}{2},mode=max', needs.plan.outputs.key, matrix.arch, inputs.binary == 'dist' && '-dist' || '') || '' }}
 
       - name: Keep the digest
         env:

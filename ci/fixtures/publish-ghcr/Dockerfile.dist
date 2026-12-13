@@ -1,0 +1,16 @@
+# The image test-self builds through publish-ghcr.yml with `binary: dist`, in the shape
+# docs/consuming.md asks of a consumer's Dockerfile. FROM scratch, so nothing is pulled.
+ARG BINARY=source
+
+# Fails, as the file does not exist: the dist run passes only if BINARY=dist arrived.
+FROM scratch AS binary-source
+COPY no-source-build-in-this-fixture /usr/local/bin/forge-fixture
+
+FROM scratch AS binary-dist
+COPY dist-bin/forge-fixture /usr/local/bin/forge-fixture
+
+FROM binary-${BINARY} AS binary
+
+FROM scratch
+COPY hello.txt /hello.txt
+COPY --from=binary /usr/local/bin/forge-fixture /usr/local/bin/forge-fixture
