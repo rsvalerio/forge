@@ -1354,9 +1354,8 @@ What the workflow does:
    `<image>:<version>` and, unless the release is a prerelease, `<image>:latest`. No tag
    exists before this, so a failed platform never leaves a single-arch tag behind.
 
-The Dockerfile builds from source: the job checks out the commit the release run is on
-(or `ref`), not dist's tarballs. `context` (default `.`), `dockerfile` (default
-`<context>/Dockerfile`) and `build-args` are passed to the build.
+The job checks out the commit the release run is on (or `ref`). `context` (default `.`),
+`dockerfile` (default `<context>/Dockerfile`) and `build-args` are passed to the build.
 
 `image` defaults to `ghcr.io/<owner>/<repo>`, lower-cased, and is the target override from
 design rule 1; it must be on ghcr.io. **Prereleases are skipped** like the other dist
@@ -1365,6 +1364,57 @@ A prerelease the plan does publish gets its version tag and never `latest`.
 `tag-latest: false` drops `latest` from releases too. `dry-run: true` builds every
 platform and stops before the manifest: nothing is pushed or tagged, and the job never
 logs in. The outputs `image`, `version` and `tags` say what was (or would be) tagged.
+
+### Where the binary comes from (`binary`)
+
+By default (`binary: source`) the Dockerfile builds from source, so a release compiles
+the binary twice: once in dist's build jobs, once per platform in the image build.
+`binary: dist` reuses dist's linux-gnu tarballs instead, the ones `publish-deb-dist`
+packages. Before each platform's build, the job:
+
+1. picks the tarball from the plan: among the chosen release's artifacts, the one dist
+   lists as an executable archive (`executable-zip`) for the platform's target,
+   `x86_64-unknown-linux-gnu` for `linux/amd64` and `aarch64-unknown-linux-gnu` for
+   `linux/arm64`. None, or more than one, fails the plan job before any build starts;
+2. fetches this run's `artifacts-*` workflow artifacts (the GitHub Release does not
+   exist yet) and checks the tarball against its `.sha256`;
+3. unpacks it and copies each executable the plan lists for it, flat and mode 0755,
+   into `<context>/dist-bin/`. For a single-binary app that is `dist-bin/<bin>`;
+4. builds with `BINARY=dist` added to `build-args`.
+
+Outside a dist release run there are no `artifacts-*`, and the job fails rather than
+build from source. A `dist-bin/` already in the checkout fails it too. Any other value
+of `binary` fails the plan job. Layers built with `binary: dist` are cached under their
+own scope, so a layer from a source build is never reused for them. `ref` still picks
+the Dockerfile and context, but the binary is always the one this release run built.
+
+In the wrapper it is one more line under `with:`, `binary: dist`.
+
+The Dockerfile has to work both ways, choosing a stage by the `BINARY` build-arg:
+
+```dockerfile
+ARG BINARY=source
+
+FROM rust:<version>@sha256:<digest> AS builder
+# ... cargo build --locked --profile dist, then copy the binary to /usr/local/bin/<bin>
+
+FROM builder AS binary-source
+
+FROM scratch AS binary-dist
+COPY dist-bin/<bin> /usr/local/bin/<bin>
+
+FROM binary-${BINARY} AS binary
+
+FROM debian:<release>-slim@sha256:<digest>
+COPY --from=binary /usr/local/bin/<bin> /usr/local/bin/<bin>
+# ... the runtime image as before
+```
+
+BuildKit builds only the stages the final one reaches, so a `binary: dist` build never
+runs the `builder` stage, and a local `docker build` (no build-arg) still builds from
+source. `dist-bin/` must not be excluded by the context's `.dockerignore`, or the
+`COPY` fails. The runtime image needs a glibc at least as new as the one dist's build
+runner links against, which is no longer the `builder` stage's.
 
 ---
 

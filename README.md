@@ -53,7 +53,7 @@ ci/fixtures/rust-ci/ops/      # the crate test-self runs rust-ci.yml against
 ci/fixtures/rust-ci/private-* # crates with a private git dependency (private-git-deps)
 ci/fixtures/setup-tools/      # the caller's mise.toml test-self runs `pins: repo` against
 ci/fixtures/deb-service-smoke/ # the service package test-self runs deb-service-smoke against
-ci/fixtures/publish-ghcr/     # the Dockerfile test-self builds through publish-ghcr.yml (dry run)
+ci/fixtures/publish-ghcr/     # the Dockerfiles test-self builds through publish-ghcr.yml (dry run)
 ci/fixtures/deb-from-dist/    # the unit, conffiles, fragments and spec of deb-from-dist's service-mode tests
 templates/                    # SECURITY, CONTRIBUTING, CODE_OF_CONDUCT, issue + PR templates
 docs/                         # foundation.md: the gate contract and shared Rust config (from ops)
