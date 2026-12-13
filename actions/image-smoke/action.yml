@@ -1,0 +1,106 @@
+name: image smoke test
+description: >-
+  Build a container image from a Dockerfile into the runner's Docker (nothing is pushed),
+  run it, and require it to come up healthy: Docker's own HEALTHCHECK when the image has
+  one, and a health URL from outside the container. The container's log is printed when
+  any of it fails.
+
+# The PR-time half of publish-ghcr: that workflow builds and pushes at release, this checks
+# on every change that the same Dockerfile builds and the image serves. Inputs reach the
+# script through the environment, never through ${{ }} inside it.
+
+inputs:
+  context:
+    description: Build context.
+    required: false
+    default: "."
+  dockerfile:
+    description: Dockerfile to build. Defaults to `<context>/Dockerfile`.
+    required: false
+    default: ""
+  build-args:
+    description: >-
+      Build arguments, one `NAME=value` per line, e.g. `BINARY=dist` for a Dockerfile in
+      the shape publish-ghcr's `binary: dist` expects.
+    required: false
+    default: ""
+  tag:
+    description: Local tag for the built image.
+    required: false
+    default: image-smoke:ci
+  cache:
+    description: Keep the build layers in the GitHub Actions cache.
+    required: false
+    default: "true"
+  cache-scope:
+    description: >-
+      GitHub Actions cache scope for the layers. Give each image in a repository its own.
+    required: false
+    default: image-smoke
+  port:
+    description: >-
+      Container port the health URL is served on; published on 127.0.0.1 at the same
+      port. Empty publishes nothing and skips the health URL.
+    required: false
+    default: ""
+  health-path:
+    description: Path that must answer (curl -f) on `port`.
+    required: false
+    default: /healthz
+  health-timeout:
+    description: >-
+      Seconds to wait for the container to be healthy (its HEALTHCHECK, when it has one)
+      and the health URL to answer.
+    required: false
+    default: "60"
+  run-args:
+    description: >-
+      Extra `docker run` arguments, one per line (e.g. `--env=APP_LOG=debug`). Each line
+      is passed as a single argument.
+    required: false
+    default: ""
+  checks:
+    description: >-
+      Bash commands run once the container is healthy, under `set -euo pipefail`, with
+      IMAGE, CONTAINER and HEALTH_URL in their environment, e.g. `docker exec "$CONTAINER"
+      app --version`.
+    required: false
+    default: ""
+  log-lines:
+    description: Lines of the container's log printed on failure.
+    required: false
+    default: "200"
+
+outputs:
+  image:
+    description: The local tag of the built image.
+    value: ${{ inputs.tag }}
+
+runs:
+  using: composite
+  steps:
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+    - name: Build the image
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: ${{ inputs.context }}
+        file: ${{ inputs.dockerfile }}
+        build-args: ${{ inputs.build-args }}
+        tags: ${{ inputs.tag }}
+        load: true
+        push: false
+        cache-from: ${{ inputs.cache == 'true' && format('type=gha,scope={0}', inputs.cache-scope) || '' }}
+        cache-to: ${{ inputs.cache == 'true' && format('type=gha,mode=max,scope={0}', inputs.cache-scope) || '' }}
+
+    - name: Run the image and check its health
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.tag }}
+        PORT: ${{ inputs.port }}
+        HEALTH_PATH: ${{ inputs.health-path }}
+        HEALTH_TIMEOUT: ${{ inputs.health-timeout }}
+        RUN_ARGS: ${{ inputs.run-args }}
+        CHECKS: ${{ inputs.checks }}
+        LOG_LINES: ${{ inputs.log-lines }}
+      run: '"${GITHUB_ACTION_PATH}/image-smoke.sh"'

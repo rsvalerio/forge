@@ -1168,6 +1168,59 @@ installed unit file.
 
 ---
 
+## image-smoke
+
+A composite action that checks, on every change, what `publish-ghcr` only finds out at
+release: that the Dockerfile builds and the image comes up healthy. It builds the image
+into the runner's Docker (nothing is pushed, no login), runs it, and waits for Docker's own
+`HEALTHCHECK` when the image has one and for a health URL from outside the container.
+
+For a Dockerfile in the [`binary: dist` shape](#where-the-binary-comes-from-binary), build
+the binary with the profile the release uses and put it in `dist-bin/`, so the image is
+built as the release builds it:
+
+```yaml
+  image:
+    name: docker image
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Your Rust toolchain and cache steps go here.
+      - run: |
+          cargo build --profile dist --locked --bin valypost
+          mkdir -p dist-bin
+          cp target/dist/valypost dist-bin/valypost
+      - uses: rsvalerio/forge/actions/image-smoke@v1
+        with:
+          build-args: BINARY=dist
+          tag: valypost:ci
+          port: "8025"
+          checks: docker exec "$CONTAINER" valypost --version
+```
+
+The step fails when the build fails, when the container exits, when its `HEALTHCHECK`
+reports `unhealthy`, or when it is not healthy within `health-timeout` seconds (default
+60), and prints the container's log (`log-lines`, default 200). With `port` set, the
+port is published on `127.0.0.1` and `http://127.0.0.1:<port><health-path>` (default
+`/healthz`) must answer `curl -f`; with no `port`, only the `HEALTHCHECK` and the running
+state are checked.
+
+| Input | Default | |
+|---|---|---|
+| `context` | `.` | Build context |
+| `dockerfile` | `<context>/Dockerfile` | |
+| `build-args` | | One `NAME=value` per line |
+| `tag` | `image-smoke:ci` | Local tag; also the `image` output |
+| `cache` | `true` | Build layers in the GitHub Actions cache |
+| `cache-scope` | `image-smoke` | One per image in the repository |
+| `port`, `health-path`, `health-timeout` | none, `/healthz`, `60` | |
+| `run-args` | | Extra `docker run` arguments, one per line |
+| `checks` | | Bash run once healthy, with `IMAGE`, `CONTAINER` and `HEALTH_URL` set |
+
+---
+
 ## publish-deb-dist
 
 The apt counterpart of `publish-homebrew`, for cargo-dist projects (ops, oxydraw,
@@ -1415,6 +1468,9 @@ runs the `builder` stage, and a local `docker build` (no build-arg) still builds
 source. `dist-bin/` must not be excluded by the context's `.dockerignore`, or the
 `COPY` fails. The runtime image needs a glibc at least as new as the one dist's build
 runner links against, which is no longer the `builder` stage's.
+
+To check on every change that this Dockerfile builds and serves, run
+[`image-smoke`](#image-smoke) in CI with `build-args: BINARY=dist`.
 
 ---
 
