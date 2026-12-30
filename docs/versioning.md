@@ -169,6 +169,11 @@ like one — a cargo-deny release with a stricter check is exactly the gate tigh
 rust-ci is the exception: from v0.7.0 it installs from the caller's own `mise.toml`, so
 its tool versions are the caller's to bump (see below).
 
+A breaking commit on a `0.x` version gets a minor bump from `bump`, where `cog bump --auto`
+alone gave a patch or nothing (see consuming.md). That changes the number an unmodified
+caller gets, but it ships on `v1` as a fix: the old number told Cargo the release was
+compatible when it was not.
+
 bump reads the caller's `mise.toml` only when asked. Its `tool-pins` input (forge
 TASK-0052) is an optional input whose default, `forge`, is the behaviour above, so adding
 it is not breaking. `tool-pins: repo` takes each tool's version from the caller's

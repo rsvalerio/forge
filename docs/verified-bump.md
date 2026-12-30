@@ -52,7 +52,7 @@ the branch in the meantime, it fails rather than clobbering.
 
 ## Interaction with cocogitto
 
-The bump workflow lets `cog bump --auto` do what it is good at — decide the version from
+The bump workflow lets `cog bump` do what it is good at — decide the version from
 conventional commits, run `cargo set-version`, write the CHANGELOG, commit and tag locally
 — and then replaces the *transport*. The local commit is never pushed; it is replayed
 through GraphQL, and the tag is recreated against the resulting SHA.

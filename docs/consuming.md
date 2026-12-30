@@ -392,7 +392,13 @@ It finds that issue again by a hidden marker it writes into the body, keyed on t
 not by the label alone. So bumping two branches gives each its own issue, and an issue you
 label by hand is never closed or commented on by the workflow.
 
-"Nothing to release" is decided before bumping, by `cog bump --auto --dry-run`, and is
+On a `0.x` version, a breaking commit (`!` or a `BREAKING CHANGE:` footer, of any type)
+bumps the minor version, because Cargo treats `0.2.3` to `0.2.4` as compatible.
+`cog bump --auto` alone ignores breaking commits below `1.0`: it gives a `fix!` a patch and
+a `refactor!` no release. A cocogitto monorepo (`[monorepo.packages]` in
+`cog.toml`) still gets plain `--auto`.
+
+"Nothing to release" is decided before bumping, by a `cog bump --dry-run`, and is
 the only quiet outcome: when there is something to release, the bump itself must then
 succeed. So a `pre_bump_hooks` command that fails (`cargo set-version`, say) fails the
 job and lands in this issue. It used to leave HEAD in place, read as "nothing to
