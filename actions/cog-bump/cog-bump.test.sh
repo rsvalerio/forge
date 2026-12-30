@@ -134,15 +134,22 @@ run_bump RUSTC_WRAPPER=forge-no-such-wrapper RUSTC_WORKSPACE_WRAPPER=forge-no-su
 [ "$status" = 0 ] || fail "the wrapper reached the hook: $log"
 
 # released NAME TAG COMMIT...: from v0.1.0 plus those commits, the bump tags TAG, or
-# nothing when TAG is "none". A COMMIT may be a tag to put on HEAD, as tag:v0.1.1.
+# nothing when TAG is "none". A COMMIT may be a tag to put on HEAD, as tag:v0.1.1, or a
+# merge of a branch holding one chore, as merge:MESSAGE. $config is the cog.toml.
+config='tag_prefix = "v"'
 released() {
   local name="$1" expected="$2" message got
   shift 2
-  new_repo "$name" 'tag_prefix = "v"
-ignore_merge_commits = true'
+  new_repo "$name" "$config"
   for message in "$@"; do
     case "$message" in
       tag:*) git -C "$repo" tag "${message#tag:}" ;;
+      merge:*)
+        git -C "$repo" checkout -q -b topic
+        commit "chore: on a branch"
+        git -C "$repo" checkout -q main
+        git -C "$repo" merge -q --no-ff -m "${message#merge:}" topic
+        ;;
       *) commit "$message" ;;
     esac
   done
@@ -157,12 +164,43 @@ released breaking-fix v0.2.0 "fix!: a"
 released breaking-scope v0.2.0 "fix(api)!: a" "fix: b"
 released breaking-chore v0.2.0 "chore!: a"
 released breaking-footer v0.2.0 $'fix: a\n\nBREAKING CHANGE: b'
+released breaking-footer-newline v0.2.0 $'fix: a\n\nBREAKING CHANGE:\nb'
+released breaking-merge v0.2.0 "merge:fix!: a"
+released foreign-tag v0.2.0 "fix!: a" tag:0.1.0 "fix: b"
 
 echo "on 0.x anything else bumps as before"
 released plain-fix v0.1.1 "fix: a"
 released plain-feat v0.2.0 "feat: a"
 released quoted-in-a-body v0.1.1 $'fix: a\n\nfix!: is only quoted here'
 released already-released v0.1.2 "fix!: a" tag:v0.1.1 "fix: b"
+config='tag_prefix = "v"
+ignore_merge_commits = true'
+released ignored-merge none "merge:fix!: a"
+
+echo "a tag prefix holding digits"
+new_repo digits 'tag_prefix = "release2-v"'
+git -C "$repo" tag release2-v0.1.0
+commit "fix!: a"
+run_bump
+grep -qx 'tag=release2-v0.2.0' <<<"$output" || fail "a prefix with digits released '$output': $log"
+
+echo "a monorepo keeps --auto, which bumps its packages"
+new_repo monorepo 'tag_prefix = "v"
+[monorepo.packages]
+pkg = { path = "pkg" }'
+mkdir "$repo/pkg"
+echo a >"$repo/pkg/a"
+git -C "$repo" add pkg
+commit "chore: a package"
+git -C "$repo" tag -f v0.1.0 >/dev/null
+git -C "$repo" tag pkg-v0.1.0
+echo b >"$repo/pkg/a"
+git -C "$repo" add pkg
+commit "fix!: a"
+run_bump
+[ "$status" = 0 ] || fail "the monorepo bump exited $status: $log"
+git -C "$repo" tag | grep -qx 'pkg-v0.1.1' || fail "no package was bumped: $(git -C "$repo" tag) $log"
+config='tag_prefix = "v"'
 
 echo "from 1.0 on a breaking commit bumps the major version"
 released stable-breaking v2.0.0 tag:v1.0.0 "fix!: a"

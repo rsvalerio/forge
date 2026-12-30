@@ -25,23 +25,37 @@ export RUSTC_WRAPPER="" RUSTC_WORKSPACE_WRAPPER=""
 
 before="$(git rev-parse HEAD)"
 
-# Whether HEAD is on a 0.x version with a breaking commit since its tag. `cog bump --auto`
-# leaves breaking commits out of account below 1.0: a `fix!` gets a patch and a
+# Whether HEAD is on a 0.x version with a breaking commit since its release. `cog bump
+# --auto` leaves breaking commits out of account below 1.0: a `fix!` gets a patch and a
 # `refactor!` no release. Cargo takes 0.2.3 -> 0.2.4 as compatible, so consumers would
-# pick the break up in a routine update. Read from git, not `cog log --breaking-change`,
-# which goes past the last tag.
+# pick the break up in a routine update.
+#
+# cog itself answers, so that merges, footers and tags are read by its rules and its
+# configuration: in a throwaway clone where the last release is 1.0.0 instead, only a
+# breaking commit makes the next one 2.0.0.
 #
 # No for a repository with no version tag, whose first release is 0.1.0 either way, and
 # for a cocogitto monorepo, where `--minor` would not bump the packages.
 breaking_on_0x() {
-  local version tag messages
+  local version tag commit prefix probe next
   version="$(cog get-version 2>/dev/null)" || return 1
   case "$version" in 0.*) ;; *) return 1 ;; esac
-  ! grep -qE '^[[:space:]]*\[packages' cog.toml || return 1
-  tag="$(git tag --merged HEAD | grep -E "^[^0-9]*${version//./\\.}$" | head -n1)" || return 1
-  messages="$(git log --no-merges --format='%x01%B' "$tag..HEAD")"
-  # \001 marks a subject line, so that a body quoting `fix!:` does not count.
-  grep -qE $'^(\001[[:alnum:]_-]+(\\([^()]*\\))?!:|BREAKING[ -]CHANGE: )' <<<"$messages"
+  # `packages` is the table's name before cocogitto 7.
+  ! grep -qE "^[[:space:]]*(\[[[:space:]]*)?[\"']?(monorepo|packages)[\"']?[[:space:]]*[].=]" cog.toml \
+    || return 1
+  tag="$(cog get-version --tag 2>/dev/null)" || return 1
+  commit="$(git rev-parse "$tag^{commit}")" || return 1
+  prefix="${tag%"$version"}"
+  probe="$(mktemp -d)"
+  next="$(
+    git clone -q --shared --no-tags "$(git rev-parse --show-toplevel)" "$probe/repo" &&
+      git -C "$probe/repo" -c tag.gpgsign=false tag "${prefix}1.0.0" "$commit" &&
+      cd "$probe/repo" &&
+      cog bump --auto --dry-run
+  )" || echo "::warning::bump: could not tell whether $tag is followed by a breaking change;" \
+             "bumping with --auto." >&2
+  rm -rf "$probe"
+  [ "$(tail -n1 <<<"$next")" = "${prefix}2.0.0" ]
 }
 
 level=--auto
