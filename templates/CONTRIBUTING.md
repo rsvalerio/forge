@@ -53,7 +53,8 @@ docs: clarify frontend build memory requirements
 ```
 
 Use `feat:` for user-visible features (minor bump), `fix:` for bug fixes (patch bump), and
-add `!` or a `BREAKING CHANGE:` footer for breaking changes.
+add `!` or a `BREAKING CHANGE:` footer for breaking changes (minor bump on `0.x`, major from
+`1.0`).
 
 Commit type matters more than it looks: it is the sole input to the next version number.
 A `feat:` on a `0.x` line and a `fix:` produce different releases, and neither can be
