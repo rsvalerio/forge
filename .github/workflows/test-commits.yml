@@ -1,0 +1,29 @@
+name: Test commits
+
+# commits.yml on forge's own commits: a pull request's messages and title, or a push to
+# main. A workflow of its own rather than a job in test-self.yml, because it must run where
+# that one does not: on `edited`, so a corrected title is checked without rerunning every
+# test, and on a change that touches only .backlog/, whose messages and secrets are as
+# public as any other's. release.yml wants a successful push run of it on the commit it tags.
+#
+# No `workflow_dispatch`: a manual run has no commits to check.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  commits:
+    name: commits
+    uses: ./.github/workflows/commits.yml
+    with:
+      forge-ref: ${{ github.sha }}

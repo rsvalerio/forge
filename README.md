@@ -37,11 +37,14 @@ actions/                      # composite actions — step-level, run inside the
   image-smoke/                #   build a Dockerfile, run the image and require it healthy
   move-major-tag/             #   repoint the moving major tag (v1), never across a major
   cog-bump/                   #   bump.yml's `cog bump --auto`: nothing to release vs a failure
+  lint-commits/               #   commits.yml's messages: the event's range, and the title
+  secret-scan/                #   commits.yml's gitleaks run, which fails when it scans nothing
   setup-ops/                  #   install a pinned, sha256-verified ops release
   setup-tools/                #   install tools at mise.toml's pins: the one install method
   private-git-deps/           #   read-only App token for private git dependencies (cargo)
 .github/workflows/            # reusable workflows — job-level, own runner
   rust-ci.yml                 #   Rust CI: `ops verify` and `ops qa`, as run locally
+  commits.yml                 #   secret scan, commit messages and the pull request's title
   bump.yml                    #   cocogitto version bump, signed commit + tag
   publish-homebrew.yml
   publish-deb.yml             #   build a .deb with the consumer's command, then apt-pool-push
@@ -49,7 +52,9 @@ actions/                      # composite actions — step-level, run inside the
   publish-ghcr.yml            #   dist custom publish job: multi-arch image on ghcr.io
   publish-crates.yml          #   real publish is a per-crate opt-in (PLAN.md §5)
   test-self.yml               #   forge's own CI
+  test-commits.yml            #   commits.yml on forge's own commits and pull request titles
 ci/lint.sh                    # static checks that `ops verify` runs
+ci/release-gate.sh            # the runs release.yml wants on the commit it tags
 ci/fixtures/rust-ci/ops/      # the crate test-self runs rust-ci.yml against
 ci/fixtures/rust-ci/private-* # crates with a private git dependency (private-git-deps)
 ci/fixtures/setup-tools/      # the caller's mise.toml test-self runs `pins: repo` against
@@ -72,15 +77,16 @@ forge workflow installs: `actions/setup-tools` is how they install anything, and
 only that file (ops through `actions/setup-ops`, at the `ops` pin). So test-self lints
 with the same actionlint, shellcheck and ops you run locally, and `bump` runs the
 cocogitto and cargo-edit of the forge ref it is called at, unless its caller passes
-`tool-pins: repo` for the versions in its own `mise.toml`. `rust-ci` is the exception: it
-installs from the caller's own `mise.toml`, and its fixtures' `mise.toml` files
+`tool-pins: repo` for the versions in its own `mise.toml`. `commits` pins its own ops
+(`OPS_VERSION` in the workflow) until `mise.toml`'s has `ops lint-commits`. `rust-ci`
+is the exception: it installs from the caller's own `mise.toml`, and its fixtures' `mise.toml` files
 (`ci/fixtures/rust-ci/*/`) keep forge's pins.
 
 Those pins move by hand: Dependabot bumps `jdx/mise-action`'s SHA but reads neither
 `mise.toml` nor the mise binary version `actions/setup-tools` and `rust-ci.yml` pass the
 action (`version:`). Bump them together, in one PR, whenever a Dependabot PR moves
 `jdx/mise-action` and at least once a month otherwise: `mise latest <tool>` for each tool
-in `mise.toml` and the rust-ci fixtures' (the newest [ops release](https://github.com/rsvalerio/ops/releases) for
+in `mise.toml` and the rust-ci fixtures' and for `commits.yml`'s `OPS_VERSION` (the newest [ops release](https://github.com/rsvalerio/ops/releases) for
 `ops`), and the newest [jdx/mise release](https://github.com/jdx/mise/releases) for
 `version:`. Then `mise install`, `ops verify` and `ops qa` before pushing, so a new actionlint or
 shellcheck check lands together with its fixes.
@@ -146,6 +152,7 @@ the templates and the docs. The shared Rust configs moved to ops's foundation te
 | `publish-crates.yml` | `dbsec@v1` (real publish behind a manual opt-in), `forge-testbed@main` |
 | `publish-deb-dist.yml` | `ops@v1` |
 | `publish-deb.yml`, `publish-homebrew.yml` | `forge-testbed@main` only |
+| `commits.yml` | none yet (`test-commits.yml`, on forge's own commits) |
 | `publish-ghcr.yml` | none yet (test-self dry run; extracted from valycheck's local copy) |
 
 Deliberately not done yet:

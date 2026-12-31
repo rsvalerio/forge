@@ -1,0 +1,93 @@
+name: Commits
+
+# What a repository's git hooks refuse, checked again for a commit made without them: a
+# secret in the history (gitleaks), a commit message that is not a conventional commit and
+# a pull request's title that is not one, since a squash merge makes it a commit
+# (`ops lint-commits`). docs/consuming.md, "commits", has the wrapper and the events it
+# must trigger on.
+#
+# It reads commits only: nothing from the repository is built or run, so it needs no secret
+# and takes pull requests from forks.
+
+on:
+  workflow_call:
+    inputs:
+      secrets:
+        description: >-
+          Scan the history of the checked-out commit with gitleaks, under the repository's
+          own .gitleaks.toml and .gitleaksignore.
+        type: boolean
+        default: true
+      title:
+        description: On a pull request, check that its title is a conventional commit.
+        type: boolean
+        default: true
+      tool-pins:
+        description: >-
+          Where the versions of ops and gitleaks come from. `forge` (the default): this
+          workflow's own ops pin and forge's mise.toml at `forge-ref`. `repo`: this
+          repository's own mise.toml, so CI reads .ops.toml with the ops its developers
+          run; it must pin ops 0.108.0 or later. As `bump`'s input of the same name.
+        type: string
+        default: forge
+      runs-on:
+        description: Runner label.
+        type: string
+        default: ubuntu-latest
+      forge-ref:
+        description: >-
+          Ref of rsvalerio/forge to load composite actions from. Pin it to the same SHA as
+          the `uses:` line if you SHA-pin (docs/versioning.md).
+        type: string
+        default: v1
+
+permissions:
+  contents: read
+
+env:
+  # Ahead of mise.toml's ops pin, which has no `lint-commits`: the first that does is
+  # 0.108.0. Once that pin has it too, this one can go.
+  OPS_VERSION: 0.109.0
+
+jobs:
+  check:
+    # A push that deletes a branch has no commit to check out.
+    if: github.event.deleted != true
+    runs-on: ${{ inputs.runs-on }}
+    steps:
+      # All of it: the default is one merge commit, which has neither end of a pull request's
+      # range nor the history to scan.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # As in bump.yml: a `./` path resolves against the caller's workspace, so forge is
+      # checked out into it, after the checkout that cleans it.
+      - name: Check out forge
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rsvalerio/forge
+          ref: ${{ inputs.forge-ref }}
+          path: .forge
+          persist-credentials: false
+
+      - name: Install ops${{ inputs.secrets && ' and gitleaks' || '' }}
+        id: tools
+        uses: ./.forge/actions/setup-tools
+        with:
+          tools: >-
+            ${{ inputs.tool-pins == 'repo' && 'ops' || format('ops@{0}', env.OPS_VERSION) }}
+            ${{ inputs.secrets && 'gitleaks' || '' }}
+          pins: ${{ inputs.tool-pins }}
+
+      - name: No commit holds a secret
+        if: inputs.secrets
+        uses: ./.forge/actions/secret-scan
+
+      # Also after a failed scan, so one run reports everything.
+      - name: Commit messages${{ inputs.title && ' and the title' || '' }} are conventional
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        uses: ./.forge/actions/lint-commits
+        with:
+          title: ${{ inputs.title }}

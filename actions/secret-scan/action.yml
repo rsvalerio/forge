@@ -1,0 +1,14 @@
+name: secret scan
+description: >-
+  Scan the history of the checked-out commit for secrets with gitleaks, under the
+  repository's own .gitleaks.toml and .gitleaksignore.
+
+# commits.yml's scan step. gitleaks exits 0 when its `git log` fails, having scanned nothing;
+# secret-scan.sh turns that into a failure.
+
+runs:
+  using: composite
+  steps:
+    - name: gitleaks
+      shell: bash
+      run: '"${GITHUB_ACTION_PATH}/secret-scan.sh"'

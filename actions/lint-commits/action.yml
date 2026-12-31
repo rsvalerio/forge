@@ -1,0 +1,32 @@
+name: lint commits
+description: >-
+  Check the commits a pull request or push brings, and the pull request's title, with
+  `ops lint-commits`. Fails on a refused message, and on anything it cannot check: a range
+  that does not resolve, a shallow checkout, or an ops without `lint-commits`.
+
+# commits.yml's last step. The logic is in lint-commits.sh so that lint-commits.test.sh can
+# run every event's range, which no single workflow run can.
+
+inputs:
+  title:
+    description: On a pull request, check its title too.
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: ops lint-commits
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+        BASE: ${{ github.event.pull_request.base.sha }}
+        HEAD: ${{ github.event.pull_request.head.sha }}
+        BEFORE: ${{ github.event.before }}
+        AFTER: ${{ github.event.after }}
+        REF: ${{ github.ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        CHECK_TITLE: ${{ inputs.title }}
+        # Untrusted: read from the environment, never interpolated into a script.
+        TITLE: ${{ github.event.pull_request.title }}
+      run: '"${GITHUB_ACTION_PATH}/lint-commits.sh"'

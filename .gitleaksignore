@@ -1,0 +1,3 @@
+# False positives in the history, by gitleaks fingerprint.
+# `TOKEN=""` in a test.
+1d570cef45caee750ec9738dcd118e78c5399f79:actions/private-git-deps/private-git-deps.test.sh:generic-api-key:112

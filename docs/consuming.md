@@ -579,6 +579,73 @@ calls cargo under a config that names a wrapper, empty `RUSTC_WRAPPER` in the co
 
 ---
 
+## commits
+
+`commits` checks again what a clone's git hooks refuse, for the commit made without them: a
+secret in the history, a commit message that is not a [conventional
+commit](https://www.conventionalcommits.org/), and a pull request's title that is not one.
+`ops init --rust --commits` writes the hooks and this wrapper,
+`.github/workflows/commits.yml`:
+
+```yaml
+name: Commits
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  commits:
+    uses: rsvalerio/forge/.github/workflows/commits.yml@v1
+    with:
+      tool-pins: repo
+```
+
+- **`edited` is not a default type.** Without it a title changed after the check is never
+  checked, and a refused title stays red after it is fixed.
+- **No `paths` or `branches` filter on `pull_request`.** A secret in a page is still a leak,
+  and a pull request into another branch brings commits too.
+- **Concurrency.** Do not group pushes by branch: GitHub keeps one waiting run per group and
+  cancels the others, and each push has a range of its own.
+
+It is one job, `check`, so a ruleset requires `<job> / check` (`commits / check` above).
+
+| Input | Default | Meaning |
+|---|---|---|
+| `secrets` | `true` | Scan for secrets |
+| `title` | `true` | Check the pull request's title |
+| `tool-pins` | `forge` | `forge`: this workflow's own ops and forge's gitleaks. `repo`: your `mise.toml`'s, which must pin ops 0.108.0 or later, the first with `ops lint-commits`; an older one fails the job by name. Pass `repo` when your `.ops.toml` has keys newer than forge's ops, which refuses a key it does not know |
+| `runs-on`, `forge-ref` | `ubuntu-latest`, `v1` | As in the other workflows |
+
+**Which commits.** Merge commits are skipped, and `[bump.types]` in your `.ops.toml` adds to
+the allowed types.
+
+| Event | Commits checked |
+|---|---|
+| Pull request, into any branch | `<base>..<head>` |
+| Push | `<before>..<after>` |
+| Push of a new branch | Those not on the default branch; none for a branch made at its tip |
+| Push that creates the default branch | Its whole history |
+| Push that deletes a branch | None: the job is skipped |
+
+Any other event fails, and so does a range that does not resolve. A force push that drops
+commits is one: the commit before it is in no checkout, so that run stays red.
+
+**The secret scan** reads the whole history of the checked-out commit, so a secret one commit
+adds and the next removes is found, and so is an old one when you adopt the workflow. Revoke
+a real secret. List a false positive's fingerprint, which the log prints, in
+`.gitleaksignore`; rules go in `.gitleaks.toml`. A merge commit is scanned for what it adds
+beyond git's own merge of its parents, such as a conflict's resolution; a merge of three or
+more is scanned against each parent. The scan needs git 2.36 or later. gitleaks prints the
+path of a conflicting file with `b/` in front, so an allowlist path anchored with `^` does not
+match it.
+
+---
+
 ## release.yml for cargo-dist
 
 A forge consumer's `.github/workflows/release.yml` is plain `dist generate --mode=ci`
