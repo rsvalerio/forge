@@ -52,7 +52,9 @@ actions/                      # composite actions — step-level, run inside the
   publish-ghcr.yml            #   dist custom publish job: multi-arch image on ghcr.io
   publish-crates.yml          #   real publish is a per-crate opt-in (PLAN.md §5)
   test-self.yml               #   forge's own CI
+  test-commits.yml            #   commits.yml on forge's own commits and pull request titles
 ci/lint.sh                    # static checks that `ops verify` runs
+ci/release-gate.sh            # the runs release.yml wants on the commit it tags
 ci/fixtures/rust-ci/ops/      # the crate test-self runs rust-ci.yml against
 ci/fixtures/rust-ci/private-* # crates with a private git dependency (private-git-deps)
 ci/fixtures/setup-tools/      # the caller's mise.toml test-self runs `pins: repo` against
@@ -150,7 +152,7 @@ the templates and the docs. The shared Rust configs moved to ops's foundation te
 | `publish-crates.yml` | `dbsec@v1` (real publish behind a manual opt-in), `forge-testbed@main` |
 | `publish-deb-dist.yml` | `ops@v1` |
 | `publish-deb.yml`, `publish-homebrew.yml` | `forge-testbed@main` only |
-| `commits.yml` | none yet (test-self, on forge's own commits) |
+| `commits.yml` | none yet (`test-commits.yml`, on forge's own commits) |
 | `publish-ghcr.yml` | none yet (test-self dry run; extracted from valycheck's local copy) |
 
 Deliberately not done yet:

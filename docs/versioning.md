@@ -200,11 +200,13 @@ It does in one run what used to be a checklist. Every check below runs **before 
 is written**, so a refusal leaves the repository untouched:
 
 1. **Testbed green on `main`.** The target commit must be on the default branch and have a
-   successful `Test self` run. A commit whose run is still in flight is refused; wait and
-   dispatch again. A commit that changes only `.backlog/` has a successful run with its
+   successful run of both `Test self` and `Test commits` (forge's own commit messages and
+   secret scan). A commit whose run is still in flight is refused; wait and dispatch again.
+   A manual `Test self` run counts; for `Test commits` only the push's own run does,
+   re-run if need be. A commit that changes only `.backlog/` has a successful run with its
    jobs skipped, and only if the commit under it has a successful run of its own
    (test-self.yml, `changes`), so a green run still means the code at that commit was
-   tested.
+   tested. `Test commits` skips nothing.
 2. **Tag `vX.Y.Z`.** The version must be plain `vMAJOR.MINOR.PATCH` (no leading zeros, no
    pre-release suffix), must not exist, and must be greater than every existing release
    tag. A patch for an older line, cut after a newer release, is therefore refused — cut
@@ -262,8 +264,8 @@ git tag -s -m "vX.Y.Z" vX.Y.Z <sha>
 git tag -f -s -m "v1 -> vX.Y.Z" v1 'vX.Y.Z^{}' && git push origin vX.Y.Z && git push -f origin v1
 ```
 
-Run the same checks the workflow would have: `Test self` green on `<sha>`, on `main`, the
-version new and greater than every existing release tag, and no `v1` repoint for a major
+Run the same checks the workflow would have: `Test self` and `Test commits` green on `<sha>`,
+on `main`, the version new and greater than every existing release tag, and no `v1` repoint for a major
 above it. The one exception is a patch for an older line (step 2 above): it must be
 greater than every tag on *its own* line, and you run only the first command. `v1` stays
 on the newest release, and repointing it at an older one would roll every consumer back.

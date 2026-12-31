@@ -114,7 +114,13 @@ category = "Code Quality"
 # gitleaks exits 0 when it could not read the history, so that case is tested too.
 [commands.test-secret-scan]
 program = "actions/secret-scan/secret-scan.test.sh"
-help = "secret-scan: a removed secret, an ignored one, and a history it cannot read"
+help = "secret-scan: a removed secret, one only in a merge, an ignored one, and a history it cannot read"
+category = "Code Quality"
+
+# A gate that wrongly passes tags an untested commit, and no dry run shows it.
+[commands.test-release-gate]
+program = "ci/release-gate.test.sh"
+help = "release: which runs of Test self and Test commits let a commit be tagged"
 category = "Code Quality"
 
 [commands.verify]
@@ -140,6 +146,7 @@ commands = [
   "test-private-git-deps",
   "test-lint-commits",
   "test-secret-scan",
+  "test-release-gate",
 ]
 fail_fast = false
 help = "forge's full gate: every local shell test (test-self's `ops qa` check runs this)"

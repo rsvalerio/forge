@@ -19,7 +19,8 @@ jobs:
   # other job is skipped for it. The workflow still runs, rather than filtering the
   # trigger with `paths-ignore`: main's ruleset requires the `ops verify` and `ops qa`
   # checks, which a skipped job satisfies and a workflow that never started does not, and
-  # release.yml wants a successful `Test self` run on the commit it tags.
+  # release.yml wants a successful `Test self` run on the commit it tags. The commit
+  # messages and the secret scan have no such exception: test-commits.yml always runs.
   #
   # `code` is `false` only when that is established; every other outcome, a failure of
   # this job included, runs the jobs. They test `!= 'false'` under `!cancelled()` for that
@@ -125,20 +126,6 @@ jobs:
       # Every check .ops.toml lists under [commands.qa]; see there for what each does.
       - name: ops qa
         run: ops qa
-
-  # commits.yml on this very event: a pull request's commits and title, or a push to main.
-  # Its other events cannot be raised here; lint-commits-events below covers their ranges.
-  # test-self has no `edited` trigger, which would rerun every job here, so after fixing a
-  # refused title close and reopen the pull request. A `workflow_dispatch` run has no range.
-  commits:
-    name: commits
-    needs: changes
-    if: >-
-      !cancelled() && needs.changes.outputs.code != 'false' &&
-      github.event_name != 'workflow_dispatch'
-    uses: ./.github/workflows/commits.yml
-    with:
-      forge-ref: ${{ github.sha }}
 
   # The range of every event commits.yml sees, through the ops it installs: pull request,
   # push, new branch, one at the tip of main, the push that creates main, a deleted branch
