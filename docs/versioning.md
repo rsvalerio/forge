@@ -32,8 +32,9 @@ with:
 The reusable workflows check forge out at `forge-ref` to load their composite actions
 (see below), and that input **defaults to `v1`**. Pinning only the `uses:` ref leaves
 `mint-app-token`, `app-bot-identity`, `signed-commit`, `move-major-tag`, `cog-bump`,
-`private-git-deps`, `lint-commits`, `secret-scan` and `setup-tools` floating on `v1` — and with `setup-tools`, the tool versions in forge's `mise.toml`
-too. That is exactly what happened in `ops`: it pinned `@v0.2.0` for weeks
+`bump-engine`, `ops-bump`, `private-git-deps`, `lint-commits`, `secret-scan` and
+`setup-tools` floating on `v1` — and with `setup-tools`, the tool versions in forge's
+`mise.toml` too. That is exactly what happened in `ops`: it pinned `@v0.2.0` for weeks
 while running v0.1.2's actions, including on the job that receives `GH_APP_PRIVATE_KEY`.
 Set both refs, or neither. `rust-ci` loads nothing from forge unless it is given
 `private-git-deps`, so for most callers its `uses:` ref is the whole pin; a caller with
@@ -180,6 +181,13 @@ it is not breaking. `tool-pins: repo` takes each tool's version from the caller'
 `mise.toml` and forge's pin for a tool it does not list. Flipping the default to `repo`
 would change which cocogitto an unmodified caller runs, so it is a breaking change, and the
 next major can make it.
+
+`bump` releasing with ops is not breaking either: a repository with a `cog.toml` keeps
+cocogitto, and deleting that file is the caller's own switch
+([consuming.md](consuming.md#releasing-with-ops)). `install-tools` and `rust-toolchain` now
+default to what the engine needs, which with a `cog.toml` is what they defaulted to before.
+A repository with neither `cog.toml` nor `[bump]` failed already, except under
+`signed: false`, which no known caller passes.
 
 Two side effects of routing `bump`'s `install-tools` through `setup-tools`, neither of
 which reaches a known caller (`ops`, `dbsec` and `forge-testbed` all use the default list):

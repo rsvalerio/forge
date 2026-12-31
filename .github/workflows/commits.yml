@@ -44,11 +44,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # Ahead of mise.toml's ops pin, which has no `lint-commits`: the first that does is
-  # 0.108.0. Once that pin has it too, this one can go.
-  OPS_VERSION: 0.109.0
-
 jobs:
   check:
     # A push that deletes a branch has no commit to check out.
@@ -76,9 +71,7 @@ jobs:
         id: tools
         uses: ./.forge/actions/setup-tools
         with:
-          tools: >-
-            ${{ inputs.tool-pins == 'repo' && 'ops' || format('ops@{0}', env.OPS_VERSION) }}
-            ${{ inputs.secrets && 'gitleaks' || '' }}
+          tools: ops ${{ inputs.secrets && 'gitleaks' || '' }}
           pins: ${{ inputs.tool-pins }}
 
       - name: No commit holds a secret

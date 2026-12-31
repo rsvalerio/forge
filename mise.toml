@@ -26,16 +26,17 @@ cargo-edit = "cargo:cargo-edit"
 actionlint = "1.7.12"
 shellcheck = "0.11.0"
 yq = "4.53.6"
-ops = "0.103.0"
+ops = "0.110.0"
 
 # The Rust gate tools (ops's `qa`, and what rust-ci callers pin in their own mise.toml)
-# and bump.yml's `install-tools` default. cargo-edit publishes no binaries, so mise
-# compiles it; setup-tools' cache keeps that to once per tool set.
+# and what bump.yml installs beside ops: cocogitto and cargo-edit for a repository with a
+# cog.toml. cargo-edit publishes no binaries, so mise compiles it; setup-tools' cache keeps
+# that to once per tool set.
 cargo-deny = "0.20.2"
 cargo-machete = "0.9.2"
 cargo-nextest = { version = "0.9.146", version_prefix = "cargo-nextest-" }
 trivy = "0.70.0"
 cocogitto = "7.0.0"
-# commits.yml's scan. Its ops is pinned in the workflow, ahead of the one above.
+# commits.yml's scan.
 gitleaks = "8.30.1"
 cargo-edit = "0.13.13"

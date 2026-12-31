@@ -1,0 +1,45 @@
+name: ops bump
+description: >-
+  Run `ops bump` in a repository with a [bump] table in .ops.toml. Nothing to release is
+  green with bumped=false, a release sets bumped=true with tag, version and base, and
+  anything else fails the step.
+
+# bump.yml's step for a repository that releases with ops; actions/cog-bump is the one for
+# cocogitto, with the same outputs. The logic is in ops-bump.sh so that ops-bump.test.sh
+# (`ops qa`) can run it against throwaway repositories with the real ops.
+
+inputs:
+  skip-ci:
+    description: Pass `--skip-ci`, so the bump commit does not re-trigger CI.
+    required: false
+    default: "true"
+  working-directory:
+    description: Where `ops` runs. It must be the root of the repository.
+    required: false
+    default: "."
+
+outputs:
+  bumped:
+    description: >-
+      `true` when a version was bumped, `false` when there was nothing to release.
+    value: ${{ steps.ops.outputs.bumped }}
+  tag:
+    description: The tag ops created, e.g. `v0.2.0`. Empty if nothing was released.
+    value: ${{ steps.ops.outputs.tag }}
+  version:
+    description: The version without the tag's prefix, e.g. `0.2.0`. Empty if nothing was released.
+    value: ${{ steps.ops.outputs.version }}
+  base:
+    description: The commit the bump commit sits on. Empty if nothing was released.
+    value: ${{ steps.ops.outputs.base }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run ops bump
+      id: ops
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        SKIP_CI: ${{ inputs.skip-ci }}
+      run: '"${GITHUB_ACTION_PATH}/ops-bump.sh"'

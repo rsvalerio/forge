@@ -105,7 +105,7 @@ jobs:
       - name: ops verify
         run: ops verify
 
-  # The shell tests need ops, cocogitto (the cog-bump test bumps throwaway repositories
+  # The shell tests need ops (the ops-bump test bumps with the real one), cocogitto (the cog-bump test bumps throwaway repositories
   # with the real cog, at mise.toml's pin), gitleaks (the secret-scan test) and what the runner image ships (git, dpkg-deb,
   # readelf, cargo, and yq, which is the one a consumer's deb-from-dist `spec` is read with); the move-major-tag test stubs `gh` itself.
   qa:
@@ -129,8 +129,7 @@ jobs:
 
   # The range of every event commits.yml sees, through the ops it installs: pull request,
   # push, new branch, one at the tip of main, the push that creates main, a deleted branch
-  # and ranges that do not resolve. `ops qa` runs the same cases against a stand-in, since
-  # mise.toml's ops has no `lint-commits`.
+  # and ranges that do not resolve. `ops qa` runs the same cases against a stand-in.
   lint-commits-events:
     name: lint-commits on every event's range
     needs: changes
@@ -141,18 +140,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Read commits.yml's ops pin
-        id: pin
-        run: |
-          set -euo pipefail
-          version="$(sed -n 's/^  OPS_VERSION: \([0-9.]*\)$/\1/p' .github/workflows/commits.yml)"
-          [ -n "$version" ] || { echo "::error::commits.yml has no OPS_VERSION"; exit 1; }
-          echo "version=$version" >>"$GITHUB_OUTPUT"
-
-      - name: Install it
+      - name: Install ops (commits.yml's pin)
         uses: ./actions/setup-tools
         with:
-          tools: ops@${{ steps.pin.outputs.version }}
+          tools: ops
 
       - name: Every event's range
         run: actions/lint-commits/lint-commits.test.sh --real-ops
@@ -536,6 +527,76 @@ jobs:
             echo "::error::the private fixture is still readable after clear"
             exit 1
           fi
+
+  # bump.yml's steps for a repository without cog.toml, in its order and up to the push: the
+  # engine action picks ops and names what to install, and `ops bump` releases. The crate
+  # depends on the private fixture and gets no credentials, since ops fetches nothing.
+  bump-ops:
+    name: bump releases with ops
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: A repository to bump
+        id: repo
+        env:
+          FIXTURE: ci/fixtures/rust-ci/private-https
+        run: |
+          set -euo pipefail
+          repo="${RUNNER_TEMP}/bump-ops"
+          mkdir -p "$repo"
+          cp -R "$FIXTURE/Cargo.toml" "$FIXTURE/src" "$repo/"
+          echo '[bump]' >"$repo/.ops.toml"
+          cd "$repo"
+          git init -q -b main
+          git config user.name "forge test"
+          git config user.email "test@example.invalid"
+          git remote add origin https://github.com/rsvalerio/forge-fixture.git
+          git add -A
+          git commit -q -m "chore: initial commit"
+          git tag v0.0.0
+          echo '//' >>src/lib.rs
+          git commit -q -am "feat: something to release"
+          echo "path=$repo" >>"$GITHUB_OUTPUT"
+
+      - name: Choose cocogitto or ops
+        id: engine
+        uses: ./actions/bump-engine
+        with:
+          working-directory: ${{ steps.repo.outputs.path }}
+
+      - name: Install ${{ steps.engine.outputs.tools }}
+        uses: ./actions/setup-tools
+        with:
+          tools: ${{ steps.engine.outputs.tools }}
+
+      - name: Run ops bump
+        id: ops
+        uses: ./actions/ops-bump
+        with:
+          working-directory: ${{ steps.repo.outputs.path }}
+
+      - name: ops was chosen, and released
+        env:
+          REPO: ${{ steps.repo.outputs.path }}
+          ENGINE: ${{ steps.engine.outputs.engine }}
+          TOOLCHAIN: ${{ steps.engine.outputs.rust-toolchain }}
+          OUTCOME: ${{ steps.ops.outputs.bumped }} ${{ steps.ops.outputs.tag }} ${{ steps.ops.outputs.version }}
+          BASE: ${{ steps.ops.outputs.base }}
+        run: |
+          set -euo pipefail
+          [ "$ENGINE" = ops ] && [ -z "$TOOLCHAIN" ] \
+            || { echo "::error::engine='$ENGINE' rust-toolchain='$TOOLCHAIN'"; exit 1; }
+          [ "$OUTCOME" = "true v0.1.0 0.1.0" ] \
+            || { echo "::error::the outcome is '$OUTCOME', expected true v0.1.0 0.1.0"; exit 1; }
+          [ "$BASE" = "$(git -C "$REPO" rev-parse HEAD^)" ] \
+            || { echo "::error::base is '$BASE'"; exit 1; }
+          grep -qx 'version = "0.1.0"' "$REPO/Cargo.toml" \
+            || { echo "::error::ops bump did not write 0.1.0"; exit 1; }
 
   # publish-deb.yml with `private-git-deps`: the build command compiles the private-https
   # fixture, so it fails unless the dependency is fetched, and packs a throwaway .deb.
