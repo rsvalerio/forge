@@ -638,8 +638,11 @@ commits is one: the commit before it is in no checkout, so that run stays red.
 **The secret scan** reads the whole history of the checked-out commit, so a secret one commit
 adds and the next removes is found, and so is an old one when you adopt the workflow. Revoke
 a real secret. List a false positive's fingerprint, which the log prints, in
-`.gitleaksignore`; rules go in `.gitleaks.toml`. gitleaks does not read what only a merge
-commit changes.
+`.gitleaksignore`; rules go in `.gitleaks.toml`. A merge commit is scanned for what it adds
+beyond git's own merge of its parents, such as a conflict's resolution; a merge of three or
+more is scanned against each parent. The scan needs git 2.35 or later. gitleaks prints the
+path of a conflicting file with `b/` in front, so an allowlist path anchored with `^` does not
+match it.
 
 ---
 
