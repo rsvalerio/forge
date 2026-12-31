@@ -104,6 +104,19 @@ program = "actions/private-git-deps/private-git-deps.test.sh"
 help = "private-git-deps: the one-owner check, the ssh rewrites, the header scoped to the owner"
 category = "Code Quality"
 
+# commits.yml's ranges cannot be reached from one workflow run, and one that wrongly comes out
+# empty passes; test-self runs the same cases with a real ops (`--real-ops`).
+[commands.test-lint-commits]
+program = "actions/lint-commits/lint-commits.test.sh"
+help = "lint-commits: every event's range, the title, and what must fail"
+category = "Code Quality"
+
+# gitleaks exits 0 when it could not read the history, so that case is tested too.
+[commands.test-secret-scan]
+program = "actions/secret-scan/secret-scan.test.sh"
+help = "secret-scan: a removed secret, an ignored one, and a history it cannot read"
+category = "Code Quality"
+
 [commands.verify]
 commands = [
   "actionlint",
@@ -125,6 +138,8 @@ commands = [
   "test-cog-bump",
   "test-deb-from-dist",
   "test-private-git-deps",
+  "test-lint-commits",
+  "test-secret-scan",
 ]
 fail_fast = false
 help = "forge's full gate: every local shell test (test-self's `ops qa` check runs this)"

@@ -32,7 +32,7 @@ with:
 The reusable workflows check forge out at `forge-ref` to load their composite actions
 (see below), and that input **defaults to `v1`**. Pinning only the `uses:` ref leaves
 `mint-app-token`, `app-bot-identity`, `signed-commit`, `move-major-tag`, `cog-bump`,
-`private-git-deps` and `setup-tools` floating on `v1` — and with `setup-tools`, the tool versions in forge's `mise.toml`
+`private-git-deps`, `lint-commits`, `secret-scan` and `setup-tools` floating on `v1` — and with `setup-tools`, the tool versions in forge's `mise.toml`
 too. That is exactly what happened in `ops`: it pinned `@v0.2.0` for weeks
 while running v0.1.2's actions, including on the job that receives `GH_APP_PRIVATE_KEY`.
 Set both refs, or neither. `rust-ci` loads nothing from forge unless it is given
@@ -77,7 +77,7 @@ The way out is to make the *path* static and the *ref* dynamic:
 This checkout must come **after** the consumer's own checkout, which cleans the workspace
 root and would otherwise delete `.forge`.
 
-This step is the single pattern: `bump`, `publish-deb`, `publish-deb-dist` and
+This step is the single pattern: `bump`, `commits`, `publish-deb`, `publish-deb-dist` and
 `publish-homebrew` each carry an identical `Check out forge` step, and a new reusable
 workflow that needs a composite action copies it verbatim. `rust-ci`'s, run only with
 `private-git-deps`, adds a sparse checkout of the two action directories it loads, so no
@@ -104,7 +104,7 @@ change (see [What counts as a breaking change](#what-counts-as-a-breaking-change
 
 - **`runs-on`.** `publish-deb`, `publish-deb-dist` and `publish-homebrew` default to
   `ubuntu-22.04`, carried over from the consumer workflows they were extracted from.
-  `bump`, `publish-crates` and `rust-ci` default to `ubuntu-latest`. `publish-ghcr` builds on
+  `bump`, `commits`, `publish-crates` and `rust-ci` default to `ubuntu-latest`. `publish-ghcr` builds on
   native per-arch runners (`runner-amd64`, `runner-arm64`) and defaults all three to the
   `ubuntu-24.04` images its valycheck original ran on. For `publish-deb`,
   the image is where the consumer's build command compiles the package, so moving it to a
