@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Runs lint-commits.sh for every event commits.yml sees, against throwaway repositories. A
-# stand-in for ops is used unless `--real-ops` is given, because forge's own ops pin has no
-# `lint-commits`; test-self runs it both ways. Every case is judged by whether a refused
+# stand-in for ops is used unless `--real-ops` is given; test-self runs it both ways. Every case is judged by whether a refused
 # commit was in the range, so it reads the same with either.
 set -euo pipefail
 

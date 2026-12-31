@@ -1,8 +1,9 @@
 name: Bump
 
-# Shared conventional-commit version bump: cocogitto determines the version, writes the
-# CHANGELOG and Cargo.toml, and the result is pushed as a GitHub-*signed* commit plus a
-# version tag.
+# Shared conventional-commit version bump: cocogitto or `ops bump` determines the version,
+# writes the CHANGELOG and Cargo.toml, and the result is pushed as a GitHub-*signed* commit
+# plus a version tag. A repository with a cog.toml releases with cocogitto, and one with a
+# [bump] table in .ops.toml and no cog.toml with ops (actions/bump-engine).
 #
 # This is the union of the two repos' copies plus the fixes neither had (PLAN.md §10
 # gotcha 2 — migrate fixes as you extract, or you freeze one repo's regression):
@@ -29,13 +30,13 @@ on:
       signed:
         description: >-
           Push the bump as a GitHub-signed commit via GraphQL `createCommitOnBranch`
-          instead of `git push`. Requires cog.toml to have NO `git push` post_bump_hooks
+          instead of `git push`. A cog.toml must have NO `git push` post_bump_hooks
           (this workflow verifies that and fails loudly if it finds them).
         type: boolean
         required: false
         default: true
       skip-ci:
-        description: Pass `--skip-ci` to `cog bump`, so the bump commit does not re-trigger CI.
+        description: Pass `--skip-ci` to the bump, so the bump commit does not re-trigger CI.
         type: boolean
         required: false
         default: true
@@ -110,19 +111,21 @@ on:
         required: false
         default: bump-failure
       working-directory:
-        description: Directory to run `cog` in.
+        description: Directory to run the bump in. `ops bump` runs only in the repository's root.
         type: string
         required: false
         default: "."
       install-tools:
         description: >-
-          Tools to install, through forge's actions/setup-tools: each name is installed at
-          the version forge's mise.toml pins (both defaults are pinned there), or this
+          Tools to install, through forge's actions/setup-tools. Empty (the default) means
+          what the release needs: cargo-edit and cocogitto with a cog.toml, ops without
+          (ops is added to a list that leaves it out). Each name is installed at the
+          version forge's mise.toml pins (the defaults are pinned there), or this
           repository's with `tool-pins: repo`, and a tool neither pins must be given as
           `name@version` (a mise tool name).
         type: string
         required: false
-        default: cargo-edit,cocogitto
+        default: ""
       tool-pins:
         description: >-
           Where `install-tools` gets its versions. `forge` (the default): forge's mise.toml
@@ -135,15 +138,17 @@ on:
         default: forge
       rust-toolchain:
         description: >-
-          Rust toolchain installed before `install-tools`, so `cargo` is on PATH. Both
-          default tools need it: mise compiles `cargo-edit` with `cargo install` (it has no
+          Rust toolchain installed before `install-tools`, so `cargo` is on PATH. `auto`
+          (the default) is `stable` with a cog.toml and none without: ops needs no cargo,
+          so name a toolchain if your `[bump] pre_hooks` do. With a cog.toml it is needed
+          twice: mise compiles `cargo-edit` with `cargo install` (it has no
           release binaries), and a Rust consumer's cog `pre_bump_hooks` run
           `cargo set-version`. ubuntu-latest ships cargo on PATH and hides its absence; a
           self-hosted runner whose job PATH lacks `~/.cargo/bin` fails the install in
           milliseconds. Empty skips it, for a consumer whose tools and hooks need no Rust.
         type: string
         required: false
-        default: stable
+        default: auto
       runs-on:
         description: >-
           Runner label. The publish workflows default to ubuntu-22.04 instead; see
@@ -158,6 +163,7 @@ on:
           input of the same name. The cog hooks' `cargo set-version` loads the workspace
           metadata, which fetches every git dependency; with this set it fetches them with
           a contents-read App token scoped to exactly these, minted from GH_APP_PRIVATE_KEY.
+          `ops bump` fetches nothing, so with ops only your own hooks can need it.
           Empty (the default) changes nothing.
         type: string
         required: false
@@ -170,7 +176,7 @@ on:
         required: true
     outputs:
       version:
-        description: The version cocogitto bumped to, empty if nothing to release.
+        description: The version bumped to, empty if nothing to release.
         value: ${{ jobs.bump.outputs.version }}
       tag:
         description: The tag created, empty if nothing to release.
@@ -187,8 +193,8 @@ jobs:
     name: Bump
     runs-on: ${{ inputs.runs-on }}
     outputs:
-      version: ${{ steps.cog.outputs.version }}
-      tag: ${{ steps.cog.outputs.tag }}
+      version: ${{ steps.bump.outputs.version }}
+      tag: ${{ steps.bump.outputs.tag }}
       commit: ${{ steps.push.outputs.sha }}
     steps:
       - name: Checkout repository
@@ -214,6 +220,16 @@ jobs:
 
       - name: Keep forge out of the bump commit
         run: echo '/.forge/' >>.git/info/exclude
+
+      # First, because it decides what the steps below install, and because a repository that
+      # says nothing about how it releases should fail before a token exists.
+      - name: Choose cocogitto or ops
+        id: engine
+        uses: ./.forge/actions/bump-engine
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          install-tools: ${{ inputs.install-tools }}
+          rust-toolchain: ${{ inputs.rust-toolchain }}
 
       - name: Mint bump token (GitHub App)
         id: app-token
@@ -246,23 +262,23 @@ jobs:
 
       # Before setup-tools: its `cargo:` installs and the caller's cog hooks both call cargo.
       # `cache: false` and `build-warnings: ""` for the reasons in rust-ci.yml's header.
-      - name: Install Rust ${{ inputs.rust-toolchain }}
-        if: inputs.rust-toolchain != ''
+      - name: Install Rust ${{ steps.engine.outputs.rust-toolchain }}
+        if: steps.engine.outputs.rust-toolchain != ''
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: ${{ inputs.rust-toolchain }}
+          toolchain: ${{ steps.engine.outputs.rust-toolchain }}
           build-warnings: ""
           cache: false
 
       # At the versions forge's mise.toml pins, the one list every forge workflow installs
-      # from, so a bump never runs a cocogitto or cargo-edit that changed since the last one.
+      # from, so a bump never runs a tool that changed since the last one.
       # With `tool-pins: repo` the versions are this repository's mise.toml pins instead,
-      # so the bump runs the cocogitto its developers run; mise still loads only forge's
-      # configuration.
-      - name: Install ${{ inputs.install-tools }}
+      # so the bump runs the cocogitto or ops its developers run; mise still loads only
+      # forge's configuration.
+      - name: Install ${{ steps.engine.outputs.tools }}
         uses: ./.forge/actions/setup-tools
         with:
-          tools: ${{ inputs.install-tools }}
+          tools: ${{ steps.engine.outputs.tools }}
           pins: ${{ inputs.tool-pins }}
           pins-directory: ${{ inputs.working-directory }}
 
@@ -271,14 +287,10 @@ jobs:
       # `expectedHeadOid` and the GraphQL mutation would fail with a confusing conflict.
       # Catch the misconfiguration here, where the message can explain it.
       - name: Verify cog.toml is compatible with signed mode
-        if: inputs.signed
+        if: steps.engine.outputs.engine == 'cog' && inputs.signed
         working-directory: ${{ inputs.working-directory }}
         run: |
           set -euo pipefail
-          if [ ! -f cog.toml ]; then
-            echo "::error::bump: no cog.toml in $(pwd)." >&2
-            exit 1
-          fi
           if grep -qE '^\s*"git push' cog.toml; then
             echo "::error::bump: cog.toml still has \`git push\` post_bump_hooks, which are" \
                  "incompatible with signed mode. This workflow pushes the commit and the tag" \
@@ -296,10 +308,41 @@ jobs:
       # actions/cog-bump, whose test runs the cases in `ops qa`.
       - name: Run cog bump --auto
         id: cog
+        if: steps.engine.outputs.engine == 'cog'
         uses: ./.forge/actions/cog-bump
         with:
           skip-ci: ${{ inputs.skip-ci }}
           working-directory: ${{ inputs.working-directory }}
+
+      # The same contract as the step above, kept by ops itself. See actions/ops-bump.
+      - name: Run ops bump
+        id: ops
+        if: steps.engine.outputs.engine == 'ops'
+        uses: ./.forge/actions/ops-bump
+        with:
+          skip-ci: ${{ inputs.skip-ci }}
+          working-directory: ${{ inputs.working-directory }}
+
+      # Exactly one of the two ran. Everything below reads this step.
+      - name: Read the outcome
+        id: bump
+        env:
+          BUMPED: ${{ steps.cog.outputs.bumped || steps.ops.outputs.bumped }}
+          TAG: ${{ steps.cog.outputs.tag || steps.ops.outputs.tag }}
+          VERSION: ${{ steps.cog.outputs.version || steps.ops.outputs.version }}
+          BASE: ${{ steps.cog.outputs.base || steps.ops.outputs.base }}
+        run: |
+          set -euo pipefail
+          case "$BUMPED" in
+            true | false) ;;
+            *) echo "::error::bump: the bump reported no outcome." >&2; exit 1 ;;
+          esac
+          {
+            echo "bumped=$BUMPED"
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "base=$BASE"
+          } >>"$GITHUB_OUTPUT"
 
       # Nothing after the bump fetches a dependency, and the unsigned push below is a git
       # push to this repository: under the dependencies' owner, git would send their
@@ -314,21 +357,21 @@ jobs:
       # action asserts verified=true, so a silent regression to unsigned fails the release.
       - name: Push the bump as a signed commit
         id: signed
-        if: steps.cog.outputs.bumped == 'true' && inputs.signed
+        if: steps.bump.outputs.bumped == 'true' && inputs.signed
         uses: ./.forge/actions/signed-commit
         with:
           branch: ${{ inputs.branch }}
-          base: ${{ steps.cog.outputs.base }}
+          base: ${{ steps.bump.outputs.base }}
           token: ${{ steps.app-token.outputs.token }}
 
       # createCommitOnBranch only creates commits, so the tag is a separate ref pointing at
       # the signed commit. The tag ref itself is unsigned — normal, invisible in the UI, and
       # it still triggers the tag-driven release workflow.
       - name: Create the version tag
-        if: steps.cog.outputs.bumped == 'true' && inputs.signed
+        if: steps.bump.outputs.bumped == 'true' && inputs.signed
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          TAG: ${{ steps.cog.outputs.tag }}
+          TAG: ${{ steps.bump.outputs.tag }}
           SHA: ${{ steps.signed.outputs.sha }}
           REPOSITORY: ${{ github.repository }}
         run: |
@@ -348,10 +391,10 @@ jobs:
       # either reaches both.
       - name: Repoint the moving major tag
         id: major
-        if: steps.cog.outputs.bumped == 'true' && inputs.signed && inputs.major-tag != ''
+        if: steps.bump.outputs.bumped == 'true' && inputs.signed && inputs.major-tag != ''
         uses: ./.forge/actions/move-major-tag
         with:
-          version: ${{ steps.cog.outputs.tag }}
+          version: ${{ steps.bump.outputs.tag }}
           major-tag: ${{ inputs.major-tag }}
           sha: ${{ steps.signed.outputs.sha }}
           token: ${{ steps.app-token.outputs.token }}
@@ -364,13 +407,13 @@ jobs:
       # version in the tree — so the branch having moved on shows up as a failure rather
       # than a wrong release.
       - name: Dispatch the release workflow
-        if: steps.cog.outputs.bumped == 'true' && inputs.signed && inputs.release-workflow != ''
+        if: steps.bump.outputs.bumped == 'true' && inputs.signed && inputs.release-workflow != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPOSITORY: ${{ github.repository }}
           WORKFLOW: ${{ inputs.release-workflow }}
           BRANCH: ${{ inputs.branch }}
-          TAG: ${{ steps.cog.outputs.tag }}
+          TAG: ${{ steps.bump.outputs.tag }}
         run: |
           set -euo pipefail
           gh workflow run "$WORKFLOW" --repo "$REPOSITORY" --ref "$BRANCH" -f "tag=$TAG"
@@ -378,11 +421,11 @@ jobs:
 
       - name: Push the bump unsigned
         id: unsigned
-        if: steps.cog.outputs.bumped == 'true' && !inputs.signed
+        if: steps.bump.outputs.bumped == 'true' && !inputs.signed
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           BRANCH: ${{ inputs.branch }}
-          TAG: ${{ steps.cog.outputs.tag }}
+          TAG: ${{ steps.bump.outputs.tag }}
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -394,9 +437,9 @@ jobs:
 
       - name: Summarise
         id: push
-        if: steps.cog.outputs.bumped == 'true'
+        if: steps.bump.outputs.bumped == 'true'
         env:
-          TAG: ${{ steps.cog.outputs.tag }}
+          TAG: ${{ steps.bump.outputs.tag }}
           SIGNED: ${{ inputs.signed }}
           SHA: ${{ steps.signed.outputs.sha || steps.unsigned.outputs.sha }}
           MAJOR: ${{ inputs.major-tag }}
@@ -543,6 +586,10 @@ jobs:
             printf    ' `cargo set-version`) failed, so nothing was bumped; its output is in'
             printf    ' the step log. A git dependency on a private repository that it could'
             printf    ' not fetch goes in `private-git-deps`.\n'
+            printf -- '- **`Run ops bump`** — ops refused, or a `[bump] pre_hooks` command'
+            printf    ' failed, and nothing was bumped; the reason is in the step log.\n'
+            printf -- '- **`Choose cocogitto or ops`** — there is neither a `cog.toml` nor a'
+            printf    ' `[bump]` table in `.ops.toml`.\n'
             printf -- '- **`Verify cog.toml is compatible with signed mode`** — `cog.toml`'
             printf    ' still has `git push` post_bump_hooks; remove them, or pass'
             printf    ' `signed: false`.\n'

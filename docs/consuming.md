@@ -193,8 +193,8 @@ jobs:
       GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
 ```
 
-- **bump** needs it because cog's `pre_bump_hooks` run `cargo set-version`, which loads
-  the workspace metadata and so fetches every git dependency not already in the runner's
+- **bump** needs it with a `cog.toml` (`ops bump` fetches nothing), because cog's
+  `pre_bump_hooks` run `cargo set-version`, which loads the workspace metadata and so fetches every git dependency not already in the runner's
   cargo cache, which on a fresh runner is all of them. The action runs after the App
   identity is set and before Rust and the tools are installed.
 - **publish-deb** needs it because `build-command` compiles. The action runs right
@@ -394,13 +394,13 @@ label by hand is never closed or commented on by the workflow.
 
 On a `0.x` version, a breaking commit (`!` or a `BREAKING CHANGE:` footer, of any type)
 bumps the minor version, because Cargo treats `0.2.3` to `0.2.4` as compatible.
-`cog bump --auto` alone ignores breaking commits below `1.0`: it gives a `fix!` a patch and
-a `refactor!` no release. A cocogitto monorepo (`[monorepo.packages]` in
+`ops bump` does so itself. `cog bump --auto` alone ignores breaking commits below `1.0`:
+it gives a `fix!` a patch and a `refactor!` no release. A cocogitto monorepo (`[monorepo.packages]` in
 `cog.toml`) still gets plain `--auto`.
 
-"Nothing to release" is decided before bumping, by a `cog bump --dry-run`, and is
-the only quiet outcome: when there is something to release, the bump itself must then
-succeed. So a `pre_bump_hooks` command that fails (`cargo set-version`, say) fails the
+"Nothing to release" is decided before bumping (for cocogitto, by a `cog bump --dry-run`),
+and is the only quiet outcome: when there is something to release, the bump itself must then
+succeed. So a hook that fails (`cargo set-version`, say) fails the
 job and lands in this issue. It used to leave HEAD in place, read as "nothing to
 release", and finish green.
 
@@ -475,7 +475,35 @@ tag and immediately after it. Two behaviours worth knowing:
 Leave the input unset — the default — if you do not publish a moving tag. Most consumers
 do not: this is for repos that are themselves depended on by tag.
 
+### Releasing with ops
+
+`bump` picks what releases a repository from its files:
+
+| `cog.toml` | `[bump]` in `.ops.toml` | Releases with |
+|---|---|---|
+| yes | either | cocogitto |
+| no | yes | `ops bump` |
+| no | no | nothing: the job fails |
+
+So a repository on cocogitto can add `[bump.types]` for `ops lint-commits` and still release
+as before. To switch, add `[bump]` to `.ops.toml` and delete `cog.toml` in one pull request;
+an empty `[bump]` is enough for most repositories. ops takes the owner and repository from the
+`origin` remote and sets the versions itself, so `cargo set-version` needs no replacement.
+Other `pre_bump_hooks` move to `[bump] pre_hooks`.
+
+Everything after the bump is the same: the signed commit, the tag, `major-tag`,
+`release-workflow` and the failure issue. What differs:
+
+- The job installs only ops, at forge's pin. With `tool-pins: repo` it installs yours, which
+  must be 0.110.0 or later. Pass `repo` when your `.ops.toml` has keys newer than forge's
+  ops, which refuses a key it does not know.
+- No Rust toolchain is installed. If your `pre_hooks` call cargo, set `rust-toolchain`.
+- `ops bump` runs only in the root of the repository, so leave `working-directory` alone.
+- Only `.ops.toml` is read for the choice, not `.ops.d/`.
+
 ### Required cog.toml change
+
+This section is for a repository that releases with cocogitto.
 
 Signed mode pushes the commit and the tag through the API, so cocogitto must **not** push:
 
@@ -495,8 +523,8 @@ bump commits, which is the current behaviour in both repos.
 
 ### Installing at your own pins (`tool-pins`)
 
-By default the bump installs cocogitto and cargo-edit at the versions forge's `mise.toml`
-pins at `forge-ref`, which can differ from the ones your `mise.toml` gives your laptops.
+By default the bump installs its tools (cocogitto and cargo-edit, or ops) at the versions
+forge's `mise.toml` pins at `forge-ref`, which can differ from the ones your `mise.toml` gives your laptops.
 Pass `tool-pins: repo` to install at yours:
 
 ```yaml
@@ -527,8 +555,8 @@ rust-ci needs no such input: it always installs from your `mise.toml`.
 
 ### What the runner must provide (`rust-toolchain`)
 
-The bump job needs `cargo` on `PATH` twice: mise compiles `cargo-edit` with
-`cargo install` (it publishes no binaries), and a Rust consumer's cog `pre_bump_hooks` run
+With a `cog.toml`, the bump job needs `cargo` on `PATH` twice: mise compiles `cargo-edit`
+with `cargo install` (it publishes no binaries), and a Rust consumer's cog `pre_bump_hooks` run
 `cargo set-version`. From v0.8.0 the job installs a Rust toolchain itself before the
 tools, `stable` unless `rust-toolchain` names another, so a runner does not have to ship
 one. Before that it relied on the runner's own cargo: GitHub-hosted images have it, and a
@@ -549,8 +577,8 @@ on the job's `PATH`, or a consumer whose `install-tools` and cog hooks need no R
 
 ### A rustc wrapper in your cargo config (`sccache`)
 
-The cog step runs with `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER` set to the empty
-string, which overrides `build.rustc-wrapper` (and `rustc-workspace-wrapper`) in your
+The bump step, cog's or ops's, runs with `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER` set
+to the empty string, which overrides `build.rustc-wrapper` (and `rustc-workspace-wrapper`) in your
 `.cargo/config.toml` and turns the wrapper off. The bump builds nothing, but
 `cargo set-version` runs `cargo metadata`, which probes rustc through the wrapper, and the
 bump runner has no sccache: before this the hook failed with
@@ -584,8 +612,7 @@ calls cargo under a config that names a wrapper, empty `RUSTC_WRAPPER` in the co
 `commits` checks again what a clone's git hooks refuse, for the commit made without them: a
 secret in the history, a commit message that is not a [conventional
 commit](https://www.conventionalcommits.org/), and a pull request's title that is not one.
-`ops init --rust --commits` writes the hooks and this wrapper,
-`.github/workflows/commits.yml`:
+The wrapper, `.github/workflows/commits.yml`:
 
 ```yaml
 name: Commits

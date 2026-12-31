@@ -1,0 +1,44 @@
+name: bump engine
+description: >-
+  Decide what releases a repository, cocogitto or `ops bump`, from its files, and what to
+  install for it.
+
+# bump.yml's first decision, taken before anything is installed because the two engines need
+# different tools. bump-engine.test.sh (`ops qa`) runs every case.
+
+inputs:
+  working-directory:
+    description: Directory holding cog.toml or .ops.toml.
+    required: false
+    default: "."
+  install-tools:
+    description: bump.yml's input of the same name. Empty means what the engine needs.
+    required: false
+    default: ""
+  rust-toolchain:
+    description: bump.yml's input of the same name. `auto` means what the engine needs.
+    required: false
+    default: auto
+
+outputs:
+  engine:
+    description: "`cog` or `ops`."
+    value: ${{ steps.engine.outputs.engine }}
+  tools:
+    description: The tools to install, for actions/setup-tools.
+    value: ${{ steps.engine.outputs.tools }}
+  rust-toolchain:
+    description: The Rust toolchain to install, or empty for none.
+    value: ${{ steps.engine.outputs.rust-toolchain }}
+
+runs:
+  using: composite
+  steps:
+    - name: Choose the engine
+      id: engine
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        INSTALL_TOOLS: ${{ inputs.install-tools }}
+        RUST_TOOLCHAIN: ${{ inputs.rust-toolchain }}
+      run: '"${GITHUB_ACTION_PATH}/bump-engine.sh"'

@@ -62,6 +62,9 @@ pushes the unsigned commit first, the branch moves past `expectedHeadOid`, and t
 fails with a conflict that does not explain itself. The workflow checks for this up front
 and fails with a message that does.
 
+`ops bump`, which releases a repository without a `cog.toml`, never pushes and has no hooks
+that run after the commit, so there is nothing to check for it.
+
 ## `[skip ci]`, incidentally
 
 Because the commit message becomes ours to construct, `[skip ci]` can be applied directly.

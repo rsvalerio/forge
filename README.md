@@ -37,6 +37,8 @@ actions/                      # composite actions — step-level, run inside the
   image-smoke/                #   build a Dockerfile, run the image and require it healthy
   move-major-tag/             #   repoint the moving major tag (v1), never across a major
   cog-bump/                   #   bump.yml's `cog bump --auto`: nothing to release vs a failure
+  ops-bump/                   #   bump.yml's `ops bump`, for a repository without cog.toml
+  bump-engine/                #   which of the two bump.yml runs, and what it installs
   lint-commits/               #   commits.yml's messages: the event's range, and the title
   secret-scan/                #   commits.yml's gitleaks run, which fails when it scans nothing
   setup-ops/                  #   install a pinned, sha256-verified ops release
@@ -45,7 +47,7 @@ actions/                      # composite actions — step-level, run inside the
 .github/workflows/            # reusable workflows — job-level, own runner
   rust-ci.yml                 #   Rust CI: `ops verify` and `ops qa`, as run locally
   commits.yml                 #   secret scan, commit messages and the pull request's title
-  bump.yml                    #   cocogitto version bump, signed commit + tag
+  bump.yml                    #   version bump (cocogitto or `ops bump`), signed commit + tag
   publish-homebrew.yml
   publish-deb.yml             #   build a .deb with the consumer's command, then apt-pool-push
   publish-deb-dist.yml        #   dist custom publish job: deb-from-dist, then apt-pool-push
@@ -76,9 +78,8 @@ ops included, are pinned in `mise.toml` (`mise install`), and so is every other 
 forge workflow installs: `actions/setup-tools` is how they install anything, and it reads
 only that file (ops through `actions/setup-ops`, at the `ops` pin). So test-self lints
 with the same actionlint, shellcheck and ops you run locally, and `bump` runs the
-cocogitto and cargo-edit of the forge ref it is called at, unless its caller passes
-`tool-pins: repo` for the versions in its own `mise.toml`. `commits` pins its own ops
-(`OPS_VERSION` in the workflow) until `mise.toml`'s has `ops lint-commits`. `rust-ci`
+ops, or the cocogitto and cargo-edit, of the forge ref it is called at, unless its caller passes
+`tool-pins: repo` for the versions in its own `mise.toml`. `rust-ci`
 is the exception: it installs from the caller's own `mise.toml`, and its fixtures' `mise.toml` files
 (`ci/fixtures/rust-ci/*/`) keep forge's pins.
 
@@ -86,7 +87,7 @@ Those pins move by hand: Dependabot bumps `jdx/mise-action`'s SHA but reads neit
 `mise.toml` nor the mise binary version `actions/setup-tools` and `rust-ci.yml` pass the
 action (`version:`). Bump them together, in one PR, whenever a Dependabot PR moves
 `jdx/mise-action` and at least once a month otherwise: `mise latest <tool>` for each tool
-in `mise.toml` and the rust-ci fixtures' and for `commits.yml`'s `OPS_VERSION` (the newest [ops release](https://github.com/rsvalerio/ops/releases) for
+in `mise.toml` and the rust-ci fixtures' (the newest [ops release](https://github.com/rsvalerio/ops/releases) for
 `ops`), and the newest [jdx/mise release](https://github.com/jdx/mise/releases) for
 `version:`. Then `mise install`, `ops verify` and `ops qa` before pushing, so a new actionlint or
 shellcheck check lands together with its fixes.

@@ -70,7 +70,7 @@ program = "actions/move-major-tag/move-major-tag.test.sh"
 help = "move-major-tag's major guard: below, equal, above and non-numeric majors"
 category = "Code Quality"
 
-# `pins: repo` decides which cocogitto a consumer's bump runs; the resolution (nearest
+# `pins: repo` decides which cocogitto or ops a consumer's bump runs; the resolution (nearest
 # mise.toml, backend-keyed and table pins, the fall back to forge's) is plain text
 # handling, so it is tested without mise or network.
 [commands.test-setup-tools]
@@ -84,6 +84,19 @@ category = "Code Quality"
 [commands.test-cog-bump]
 program = "actions/cog-bump/cog-bump.test.sh"
 help = "bump's cog step: nothing to release, a failing pre_bump_hook, a release"
+category = "Code Quality"
+
+# Which engine bump.yml releases a repository with, and what it installs for it: a wrong
+# answer releases with the other tool, or not at all.
+[commands.test-bump-engine]
+program = "actions/bump-engine/bump-engine.test.sh"
+help = "bump's choice: cog.toml, [bump] in .ops.toml, both, neither"
+category = "Code Quality"
+
+# The same outcomes as test-cog-bump, for a repository that releases with ops.
+[commands.test-ops-bump]
+program = "actions/ops-bump/ops-bump.test.sh"
+help = "bump's ops step: nothing to release, a release, a failing hook, a refusal"
 category = "Code Quality"
 
 # Service mode writes maintainer scripts that run as root on every install, and the
@@ -142,6 +155,8 @@ commands = [
   "test-move-major-tag",
   "test-setup-tools",
   "test-cog-bump",
+  "test-bump-engine",
+  "test-ops-bump",
   "test-deb-from-dist",
   "test-private-git-deps",
   "test-lint-commits",

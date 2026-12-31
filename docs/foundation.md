@@ -88,16 +88,16 @@ reads forge's.
 
 | Tool | Needed by | `mise.toml` entry (forge's pin) |
 |---|---|---|
-| ops | every gate; every rust-ci job | `ops = "0.103.0"`, with `[tool_alias] ops = "github:rsvalerio/ops"` |
+| ops | every gate; every rust-ci job; bump.yml without a `cog.toml` | `ops = "0.110.0"`, with `[tool_alias] ops = "github:rsvalerio/ops"` |
 | cargo-deny | `ops deps` (in `qa`) | `cargo-deny = "0.20.2"` (aqua) |
 | cargo-machete | `ops deps` (in `qa`; a warning: it is heuristic) | `cargo-machete = "0.9.2"`, with `[tool_alias] cargo-machete = "github:bnjbvr/cargo-machete"` |
 | cargo-nextest | `ops next`, where a repo's `.ops.toml` runs it (the default `qa` uses `cargo test`) | `cargo-nextest = { version = "0.9.146", version_prefix = "cargo-nextest-" }`, with `[tool_alias] cargo-nextest = "github:nextest-rs/nextest"` |
-| cargo-edit (`cargo upgrade`, `cargo set-version`) | `ops deps`' upgrade survey (in `qa`); bump.yml | `cargo-edit = "0.13.13"`, with `[tool_alias] cargo-edit = "cargo:cargo-edit"` (compiled: no release binaries) |
+| cargo-edit (`cargo upgrade`, `cargo set-version`) | `ops deps`' upgrade survey (in `qa`); bump.yml with a `cog.toml` | `cargo-edit = "0.13.13"`, with `[tool_alias] cargo-edit = "cargo:cargo-edit"` (compiled: no release binaries) |
 | cargo-llvm-cov | `ops coverage` | `"aqua:taiki-e/cargo-llvm-cov" = "<version>"`; no forge workflow runs it, so forge pins none |
 | trivy | `ops sec` (in `qa`) | `trivy = "0.70.0"` (aqua) |
-| cocogitto (`cog`) | bump.yml | `cocogitto = "7.0.0"` (aqua) |
+| cocogitto (`cog`) | bump.yml with a `cog.toml` | `cocogitto = "7.0.0"` (aqua) |
 | cargo-dist (`dist`) | a repo's dist-generated release workflow | `cargo-dist = "<version>"` (aqua) for laptops, equal to `cargo-dist-version` in `dist-workspace.toml`; forge pins none. CI does not install it through mise: the plain dist-generated `release.yml` ([consuming.md](consuming.md#releaseyml-for-cargo-dist)) runs dist's installer at `cargo-dist-version`, and `.github/dist-build-setup.yml` makes a failed download fail the step until axodotdev/cargo-dist#2604 lands (forge TASK-0068) |
-| gitleaks | commits.yml; the `pre-commit` hook and `ops secrets` of `ops init --rust --commits` | `gitleaks = "8.30.1"` (aqua) |
+| gitleaks | commits.yml | `gitleaks = "8.30.1"` (aqua) |
 | gh, jq | bump, publish-\*, apt-pool-push scripts | preinstalled on GitHub runners; `gh` and `jq` (aqua) for laptops |
 | actionlint, shellcheck, yq | forge's own `ops verify` | `actionlint = "1.7.12"`, `shellcheck = "0.11.0"`, `yq = "4.53.6"` (aqua); forge only |
 | Rust toolchain, rustfmt, clippy | every cargo gate | `rust = { version = "1.98.0", components = "rustfmt,clippy" }` (installed through rustup; mise sets `RUSTUP_TOOLCHAIN`). Optional for rust-ci: without it, the runner's stable toolchain runs |
