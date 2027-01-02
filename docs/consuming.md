@@ -115,6 +115,68 @@ unless `clippy.toml`'s `msrv` equals it, installs exactly that toolchain and run
 `incompatible_msrv` cannot, such as language features newer than the floor. Off by
 default, because a repo without both keys would fail it.
 
+### Skipping the gates
+
+`run-gates: false` skips every job, each under its own name, so a ruleset that requires
+`rust / verify` and `rust / qa` still lets the pull request merge. Use it for changes that hold
+no code. With required checks, neither `paths-ignore` on `pull_request` nor an `if:` on the
+calling job works: the checks never appear, and the merge waits for them forever.
+
+```yaml
+name: CI # the name `bump`'s `workflow_run` listens for
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # the merge commit and its first parent, the base
+          persist-credentials: false
+      - id: diff
+        # A push can hold several commits, and this reads only the last.
+        if: github.event_name == 'pull_request'
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- ':(exclude)*.md'; then
+            echo "code=false" >>"$GITHUB_OUTPUT"
+          fi
+
+  rust:
+    needs: changes
+    if: ${{ !cancelled() }}
+    uses: rsvalerio/forge/.github/workflows/rust-ci.yml@v1
+    with:
+      run-gates: ${{ needs.changes.outputs.code != 'false' }}
+
+  # What `ops verify` would have checked in the Markdown.
+  markdown:
+    needs: changes
+    if: needs.changes.outputs.code == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: ops
+      - run: ops trailing-whitespace-check end-of-file-fixer-check
+```
+
+- Only an established `false` skips: if `changes` fails, the gates run.
+- On `push`, filter the trigger instead. A skipped run ends in success, and `bump` would take
+  that as a tested commit even when the commit below it failed.
+- Leave Markdown that the code reads, such as test fixtures, out of the exclusion.
+
 ### Private git dependencies
 
 A workspace whose `Cargo.toml` has a git dependency on a private repository lists those
