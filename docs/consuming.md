@@ -123,6 +123,8 @@ no code. With required checks, neither `paths-ignore` on `pull_request` nor an `
 calling job works: the checks never appear, and the merge waits for them forever.
 
 ```yaml
+name: CI # the name `bump`'s `workflow_run` listens for
+
 on:
   push:
     branches: [main]
@@ -141,6 +143,8 @@ jobs:
           fetch-depth: 2 # the merge commit and its first parent, the base
           persist-credentials: false
       - id: diff
+        # A push can hold several commits, and this reads only the last.
+        if: github.event_name == 'pull_request'
         run: |
           if git diff --quiet HEAD^1 HEAD -- ':(exclude)*.md'; then
             echo "code=false" >>"$GITHUB_OUTPUT"
@@ -152,6 +156,20 @@ jobs:
     uses: rsvalerio/forge/.github/workflows/rust-ci.yml@v1
     with:
       run-gates: ${{ needs.changes.outputs.code != 'false' }}
+
+  # What `ops verify` would have checked in the Markdown.
+  markdown:
+    needs: changes
+    if: needs.changes.outputs.code == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: ops
+      - run: ops trailing-whitespace-check end-of-file-fixer-check
 ```
 
 - Only an established `false` skips: if `changes` fails, the gates run.
