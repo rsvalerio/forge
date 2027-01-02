@@ -41,6 +41,13 @@ on:
           '{"OPS_LOG_LEVEL":"debug"}'.
         type: string
         default: "{}"
+      run-gates:
+        description: >-
+          Run the gates. Pass `false` when a change holds nothing they test, such as
+          Markdown only: every job is skipped under its own name, which satisfies a
+          required check, where a skipped call or an unstarted workflow leaves it pending.
+        type: boolean
+        default: true
       run-msrv:
         description: >-
           Check the workspace on its declared minimum Rust version: `ops msrv --install`
@@ -112,6 +119,7 @@ jobs:
   # (--all-targets, so test code is linted), build, the JSON/YAML parse checks and doc,
   # all check-only from ops 0.77.0.
   verify:
+    if: inputs.run-gates
     runs-on: ${{ inputs.runs-on }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -156,6 +164,7 @@ jobs:
   # upgrade survey, which reports but never fails), the tests, the doctests, and `ops sec`
   # (Trivy secret and vulnerability scans).
   qa:
+    if: inputs.run-gates
     runs-on: ${{ inputs.runs-on }}
     env: ${{ fromJSON(inputs.env-json) }}
     steps:
@@ -201,7 +210,7 @@ jobs:
   # `rust-version` a crate declares. `ops msrv` owns the logic (ops's own CI runs it
   # too), so it is not a second copy in shell here.
   msrv:
-    if: inputs.run-msrv
+    if: inputs.run-gates && inputs.run-msrv
     runs-on: ${{ inputs.runs-on }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
